@@ -217,11 +217,13 @@ func firstNonEmpty(vals ...string) string {
 func platformResources() []func() resource.Resource {
 	return []func() resource.Resource{
 		NewProjectResource,
+		NewProjectAppResource,
 	}
 }
 
 func platformDataSources() []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewProjectDataSource,
+		NewProjectAppDataSource,
 	}
 }
