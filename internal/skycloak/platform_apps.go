@@ -149,16 +149,18 @@ func (c *PlatformClient) CreateApp(ctx context.Context, projectID string, in App
 	if err != nil {
 		return nil, err
 	}
+	postLogout := orEmpty(in.PostLogoutRedirectURIs)
+	resources := orEmpty(in.AllowedResources)
 	body := platformclient.App{
 		Name:                             in.Name,
 		ClientType:                       platformclient.ClientType(in.ClientType),
 		GrantTypes:                       grantsToAPI(in.GrantTypes),
 		RedirectUris:                     orEmpty(in.RedirectURIs),
-		PostLogoutRedirectUris:           &in.PostLogoutRedirectURIs,
+		PostLogoutRedirectUris:           &postLogout,
 		BackchannelLogoutSessionRequired: &in.BackchannelLogoutSessionRequired,
 		RequirePar:                       &in.RequirePar,
 		RequireDpop:                      &in.RequireDpop,
-		AllowedResources:                 &in.AllowedResources,
+		AllowedResources:                 &resources,
 	}
 	if in.BackchannelLogoutURI != "" {
 		body.BackchannelLogoutUri = &in.BackchannelLogoutURI

@@ -30,8 +30,3 @@ resource "skycloak_project_app" "spa" {
 output "client_id" {
   value = skycloak_project_app.web.client_id
 }
-
-output "client_secret" {
-  value     = skycloak_project_app.web.client_secret
-  sensitive = true
-}

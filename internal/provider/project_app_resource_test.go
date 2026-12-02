@@ -36,16 +36,25 @@ type fakeAppAPI struct {
 	clientType  string
 	name        string
 	redirects   []string
+	grants      []string
 	par         bool
 	backchannel string
 	deletes     int
 	creates     int
 }
 
+// grantList is the stored grant types, authorization_code when none was sent.
+func (f *fakeAppAPI) grantList() []string {
+	if f.grants == nil {
+		return []string{"authorization_code"}
+	}
+	return f.grants
+}
+
 func (f *fakeAppAPI) app() map[string]any {
 	out := map[string]any{
 		"id": projectAppTestID, "projectId": projectTestID, "name": f.name, "clientId": "cid_1",
-		"clientType": f.clientType, "grantTypes": []string{"authorization_code"}, "redirectUris": f.redirects,
+		"clientType": f.clientType, "grantTypes": f.grantList(), "redirectUris": f.redirects,
 		"requirePar": f.par, "createdAt": "2026-12-01T10:00:00Z",
 	}
 	if f.backchannel != "" {
@@ -79,6 +88,9 @@ func (f *fakeAppAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.clientType, _ = in["clientType"].(string)
 		f.name, _ = in["name"].(string)
 		f.redirects = uris(in["redirectUris"])
+		if v, ok := in["grantTypes"]; ok {
+			f.grants = uris(v)
+		}
 		f.par, _ = in["requirePar"].(bool)
 		f.backchannel, _ = in["backchannelLogoutUri"].(string)
 		body := f.app()
@@ -93,6 +105,9 @@ func (f *fakeAppAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := in["redirectUris"]; ok {
 			f.redirects = uris(v)
+		}
+		if v, ok := in["grantTypes"]; ok {
+			f.grants = uris(v)
 		}
 		if v, ok := in["requirePar"].(bool); ok {
 			f.par = v
@@ -447,4 +462,51 @@ data "skycloak_project_app" "test" {
 			},
 		},
 	})
+}
+
+func TestProjectAppUpdateSendsChangedSets(t *testing.T) {
+	api := &fakeAppAPI{exists: true, clientType: "confidential", name: "Web",
+		redirects: []string{"https://app.example.com/callback"}}
+	r := &projectAppResource{client: projectAppTestClient(t, api)}
+	sch := projectAppSchema(t)
+
+	oldVal := projectAppValue(sch, "Web", "confidential", nil)
+	state := tfsdk.State{Schema: sch.Schema, Raw: oldVal}
+
+	set := func(vals ...string) tftypes.Value {
+		elems := []tftypes.Value{}
+		for _, v := range vals {
+			elems = append(elems, tftypes.NewValue(tftypes.String, v))
+		}
+		return tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, elems)
+	}
+	vals := map[string]tftypes.Value{}
+	if err := oldVal.As(&vals); err != nil {
+		t.Fatal(err)
+	}
+	newVals := map[string]tftypes.Value{}
+	for k, v := range vals {
+		newVals[k] = v
+	}
+	newVals["redirect_uris"] = set("https://app.example.com/callback", "https://app.example.com/other")
+	newVals["grant_types"] = set("authorization_code", "refresh_token")
+	newVals["allowed_resources"] = set("https://api.example.com")
+	plan := tfsdk.Plan{Schema: sch.Schema, Raw: tftypes.NewValue(oldVal.Type(), newVals)}
+
+	resp := resource.UpdateResponse{State: state}
+	r.Update(context.Background(), resource.UpdateRequest{Plan: plan, State: state}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("diagnostics: %v", resp.Diagnostics)
+	}
+	if len(api.redirects) != 2 {
+		t.Errorf("redirects = %v", api.redirects)
+	}
+	if len(api.grants) != 2 {
+		t.Errorf("grants = %v", api.grants)
+	}
+	var m projectAppModel
+	resp.Diagnostics.Append(resp.State.Get(context.Background(), &m)...)
+	if len(m.RedirectURIs.Elements()) != 2 || len(m.GrantTypes.Elements()) != 2 {
+		t.Errorf("model = %+v", m)
+	}
 }
