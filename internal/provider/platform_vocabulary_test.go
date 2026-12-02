@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 )
 
@@ -72,6 +73,14 @@ func TestPlatformSchemasSayProject(t *testing.T) {
 		d.Metadata(ctx, datasource.MetadataRequest{ProviderTypeName: "skycloak"}, &meta)
 		var sch datasource.SchemaResponse
 		d.Schema(ctx, datasource.SchemaRequest{}, &sch)
+		check(meta.TypeName, sch.Schema.MarkdownDescription, sch.Schema.Attributes, sch.Schema.Blocks)
+	}
+	for _, newEphemeral := range (&skycloakProvider{}).EphemeralResources(ctx) {
+		e := newEphemeral()
+		var meta ephemeral.MetadataResponse
+		e.Metadata(ctx, ephemeral.MetadataRequest{ProviderTypeName: "skycloak"}, &meta)
+		var sch ephemeral.SchemaResponse
+		e.Schema(ctx, ephemeral.SchemaRequest{}, &sch)
 		check(meta.TypeName, sch.Schema.MarkdownDescription, sch.Schema.Attributes, sch.Schema.Blocks)
 	}
 }

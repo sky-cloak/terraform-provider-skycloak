@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -139,16 +140,21 @@ func (r *workspaceAPIKeyEphemeral) Open(ctx context.Context, req ephemeral.OpenR
 	cfg.Prefix = types.StringValue(created.Prefix)
 	cfg.Secret = types.StringValue(created.Secret)
 	resp.Diagnostics.Append(resp.Result.Set(ctx, &cfg)...)
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, ephemeralKeyIDKey, []byte(created.ID))...)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, ephemeralKeyIDKey, []byte(strconv.Quote(created.ID)))...)
 }
 
 func (r *workspaceAPIKeyEphemeral) Close(ctx context.Context, req ephemeral.CloseRequest, resp *ephemeral.CloseResponse) {
 	id, diags := req.Private.GetKey(ctx, ephemeralKeyIDKey)
 	resp.Diagnostics.Append(diags...)
-	if len(id) == 0 {
+	if resp.Diagnostics.HasError() || len(id) == 0 {
 		return
 	}
-	if err := r.client.RevokeWorkspaceAPIKey(ctx, string(id)); err != nil && !skycloak.IsNotFound(err) {
+	keyID, err := strconv.Unquote(string(id))
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to revoke API key", "the stored key ID is unreadable: "+err.Error())
+		return
+	}
+	if err := r.client.RevokeWorkspaceAPIKey(ctx, keyID); err != nil && !skycloak.IsNotFound(err) {
 		resp.Diagnostics.AddError("Unable to revoke API key", err.Error())
 	}
 }
