@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/platformclient"
@@ -21,22 +22,45 @@ type PlatformClient struct {
 }
 
 // NewPlatform builds a PlatformClient. endpoint defaults to
-// DefaultPlatformEndpoint when empty; a value that is not an absolute http or
-// https URL is an error.
+// DefaultPlatformEndpoint when empty and must be an absolute HTTPS URL.
 func NewPlatform(endpoint, apiKey string, opts ...Option) (*PlatformClient, error) {
 	if endpoint == "" {
 		endpoint = DefaultPlatformEndpoint
 	}
 	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("invalid platform endpoint %q: want an absolute http or https URL", endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return nil, fmt.Errorf("invalid platform endpoint: want an absolute HTTPS URL")
 	}
+
+	// The generated client expects a base URL ending in a slash.
+	if !strings.HasSuffix(u.EscapedPath(), "/") {
+		u.Path += "/"
+		if u.RawPath != "" {
+			u.RawPath += "/"
+		}
+	}
+	u.RawQuery, u.Fragment, u.RawFragment = "", "", ""
+	u.ForceQuery = false
 
 	cfg := &config{httpClient: &http.Client{Timeout: 30 * time.Second}, userAgent: "skycloak-go/dev"}
 	for _, o := range opts {
 		o(cfg)
 	}
-	cfg.httpClient.Transport = &retryTransport{base: cfg.httpClient.Transport, maxRetries: 4}
+	httpClient := *cfg.httpClient
+	httpClient.Transport = &retryTransport{base: httpClient.Transport, maxRetries: 4}
+	checkRedirect := httpClient.CheckRedirect
+	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("platform API redirects must use HTTPS")
+		}
+		if checkRedirect != nil {
+			return checkRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		return nil
+	}
 
 	editor := func(_ context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
@@ -47,12 +71,12 @@ func NewPlatform(endpoint, apiKey string, opts ...Option) (*PlatformClient, erro
 		return nil
 	}
 
-	gen, err := platformclient.NewClientWithResponses(endpoint,
-		platformclient.WithHTTPClient(cfg.httpClient),
+	gen, err := platformclient.NewClientWithResponses(u.String(),
+		platformclient.WithHTTPClient(&httpClient),
 		platformclient.WithRequestEditorFn(editor),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("invalid platform endpoint %q: %w", endpoint, err)
+		return nil, fmt.Errorf("invalid platform endpoint: %w", err)
 	}
 	return &PlatformClient{gen: gen}, nil
 }

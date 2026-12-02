@@ -192,7 +192,11 @@ type gatedDataSource struct {
 	product product
 }
 
-var _ datasource.DataSourceWithConfigure = (*gatedDataSource)(nil)
+var (
+	_ datasource.DataSourceWithConfigure        = (*gatedDataSource)(nil)
+	_ datasource.DataSourceWithConfigValidators = (*gatedDataSource)(nil)
+	_ datasource.DataSourceWithValidateConfig   = (*gatedDataSource)(nil)
+)
 
 func (g *gatedDataSource) Configure(ctx context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	if req.ProviderData == nil {
@@ -208,6 +212,19 @@ func (g *gatedDataSource) Configure(ctx context.Context, req datasource.Configur
 	if inner, ok := g.DataSource.(datasource.DataSourceWithConfigure); ok {
 		req.ProviderData = client
 		inner.Configure(ctx, req, resp)
+	}
+}
+
+func (g *gatedDataSource) ConfigValidators(ctx context.Context) []datasource.ConfigValidator {
+	if inner, ok := g.DataSource.(datasource.DataSourceWithConfigValidators); ok {
+		return inner.ConfigValidators(ctx)
+	}
+	return nil
+}
+
+func (g *gatedDataSource) ValidateConfig(ctx context.Context, req datasource.ValidateConfigRequest, resp *datasource.ValidateConfigResponse) {
+	if inner, ok := g.DataSource.(datasource.DataSourceWithValidateConfig); ok {
+		inner.ValidateConfig(ctx, req, resp)
 	}
 }
 

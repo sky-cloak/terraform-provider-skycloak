@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -260,5 +261,42 @@ func TestGatedResourceKeepsOptionalInterfaces(t *testing.T) {
 	plain := gateResource(keycloakProduct, func() fwresource.Resource { return &stubResource{} })()
 	if _, ok := plain.(fwresource.ResourceWithIdentity); ok {
 		t.Error("identity is declared for a resource without one")
+	}
+}
+
+type validatingDataSource struct {
+	datasource.DataSource
+}
+
+func (d *validatingDataSource) ConfigValidators(context.Context) []datasource.ConfigValidator {
+	return []datasource.ConfigValidator{d}
+}
+
+func (*validatingDataSource) Description(context.Context) string { return "Validate configuration" }
+func (*validatingDataSource) MarkdownDescription(context.Context) string {
+	return "Validate configuration"
+}
+
+func (*validatingDataSource) ValidateDataSource(_ context.Context, _ datasource.ValidateConfigRequest, resp *datasource.ValidateConfigResponse) {
+	resp.Diagnostics.AddError("Invalid data source configuration", "A configuration validator rejected the configuration.")
+}
+
+func (*validatingDataSource) ValidateConfig(_ context.Context, _ datasource.ValidateConfigRequest, resp *datasource.ValidateConfigResponse) {
+	resp.Diagnostics.AddError("Invalid data source configuration", "The validation hook rejected the configuration.")
+}
+
+func TestGatedDataSourceForwardsValidation(t *testing.T) {
+	ctx := context.Background()
+	inner := &validatingDataSource{}
+	ds := gateDataSource(keycloakProduct, func() datasource.DataSource { return inner })()
+	validators := ds.(datasource.DataSourceWithConfigValidators).ConfigValidators(ctx)
+	if len(validators) != 1 || validators[0] != inner {
+		t.Fatal("expected the wrapped data source's configuration validator")
+	}
+
+	var resp datasource.ValidateConfigResponse
+	ds.(datasource.DataSourceWithValidateConfig).ValidateConfig(ctx, datasource.ValidateConfigRequest{}, &resp)
+	if !resp.Diagnostics.HasError() {
+		t.Error("expected the wrapped data source's validation error")
 	}
 }
