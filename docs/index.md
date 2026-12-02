@@ -39,7 +39,8 @@ provider "skycloak" {
   # endpoint defaults to https://api.skycloak.io
   # api_version defaults to the current API version.
   # platform_api_key is read from SKYCLOAK_PLATFORM_API_KEY, and
-  # platform_endpoint defaults to https://api.skycloak.io, for Platform resources.
+  # platform_endpoint defaults to https://api.skycloak.io and is also read from
+  # SKYCLOAK_PLATFORM_ENDPOINT, for Platform resources.
 }
 
 # Provision a managed Keycloak cluster as code.

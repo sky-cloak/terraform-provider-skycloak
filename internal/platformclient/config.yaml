@@ -10,3 +10,11 @@ output-options:
     - Projects
     - Apps
     - API keys
+  exclude-operation-ids:
+    - McpServers_list
+    - McpServers_create
+    - McpServers_read
+    - McpServers_update
+    - McpServers_delete
+    - McpServerMetadata_read
+    - Projects_restore
