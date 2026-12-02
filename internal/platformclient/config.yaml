@@ -6,5 +6,7 @@ generate:
 output: platformclient.gen.go
 output-options:
   nullable-type: true
-  exclude-tags:
-    - Staff
+  include-tags:
+    - Projects
+    - Apps
+    - API keys

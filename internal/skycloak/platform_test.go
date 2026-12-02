@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/platformclient"
 )
 
@@ -18,7 +20,7 @@ func TestNewPlatformSendsBearerKeyAndUserAgent(t *testing.T) {
 	defer srv.Close()
 
 	c := NewPlatform(srv.URL, "pk_test", WithUserAgent("terraform-provider-skycloak/test"))
-	if _, err := c.API().SessionsReadWithResponse(context.Background()); err != nil {
+	if _, err := c.API().ApiKeyScopesListWithResponse(context.Background(), uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -47,7 +49,7 @@ func TestNewPlatformRetriesTransientStatus(t *testing.T) {
 	defer srv.Close()
 
 	c := NewPlatform(srv.URL, "pk_test")
-	resp, err := c.API().SessionsReadWithResponse(context.Background())
+	resp, err := c.API().ApiKeyScopesListWithResponse(context.Background(), uuid.Nil)
 	if err != nil {
 		t.Fatal(err)
 	}
