@@ -47,6 +47,15 @@ type ProjectUpdate struct {
 	Environment *string
 }
 
+// projectResult converts an API project and refuses one without an environment,
+// which every project has.
+func projectResult(p *platformclient.Project) (*Project, error) {
+	if p.Environment == nil || *p.Environment == "" {
+		return nil, fmt.Errorf("the Platform API answered a project without an environment")
+	}
+	return projectFromAPI(p), nil
+}
+
 func projectFromAPI(p *platformclient.Project) *Project {
 	out := &Project{
 		Region:      string(p.Region),
@@ -143,7 +152,7 @@ func (c *PlatformClient) CreateProject(ctx context.Context, in ProjectCreate) (*
 	if resp.JSON201 == nil {
 		return nil, statusError(resp.HTTPResponse, resp.Body)
 	}
-	return projectFromAPI(resp.JSON201), nil
+	return projectResult(resp.JSON201)
 }
 
 // GetProject reads one project of the key's workspace.
@@ -159,7 +168,7 @@ func (c *PlatformClient) GetProject(ctx context.Context, id string) (*Project, e
 	if resp.JSON200 == nil {
 		return nil, statusError(resp.HTTPResponse, resp.Body)
 	}
-	return projectFromAPI(resp.JSON200), nil
+	return projectResult(resp.JSON200)
 }
 
 // UpdateProject changes a project's display name or environment.
@@ -179,7 +188,7 @@ func (c *PlatformClient) UpdateProject(ctx context.Context, id string, in Projec
 	if resp.JSON200 == nil {
 		return nil, statusError(resp.HTTPResponse, resp.Body)
 	}
-	return projectFromAPI(resp.JSON200), nil
+	return projectResult(resp.JSON200)
 }
 
 // DeleteProject deletes a project. The API keeps it for a time and can bring

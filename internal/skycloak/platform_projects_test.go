@@ -154,3 +154,22 @@ func TestWorkspaceIDNeedsExactlyOneWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectWithoutEnvironmentIsRefused(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/workspaces" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"` + testWorkspaceID + `","name":"Acme","createdAt":"2026-12-01T10:00:00Z","status":"active"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"` + testProjectID + `","name":"acme-x1","region":"eu","displayName":"Acme","state":"active"}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewPlatform(srv.URL, "pk_test", WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetProject(context.Background(), testProjectID); err == nil {
+		t.Error("want an error for a project without an environment")
+	}
+}

@@ -382,7 +382,7 @@ func TestProjectLifecycleThroughTerraform(t *testing.T) {
 			platformOptions: []skycloak.Option{skycloak.WithHTTPClient(srv.Client())},
 		}),
 	}
-	config := func(name, protection string) string {
+	config := func(name, region, protection string) string {
 		extra := ""
 		if protection != "" {
 			extra = "  deletion_protection = " + protection + "\n"
@@ -395,9 +395,13 @@ provider "skycloak" {
 
 resource "skycloak_project" "test" {
   display_name = %q
-  region       = "us"
+  region       = %q
 %s}
-`, srv.URL, name, extra)
+
+data "skycloak_project" "test" {
+  id = skycloak_project.test.id
+}
+`, srv.URL, name, region, extra)
 	}
 	const addr = "skycloak_project.test"
 
@@ -406,14 +410,14 @@ resource "skycloak_project" "test" {
 		CheckDestroy: func(*terraform.State) error {
 			api.mu.Lock()
 			defer api.mu.Unlock()
-			if api.exists || api.deletes != 1 {
+			if api.exists || api.deletes != 2 {
 				return fmt.Errorf("project exists = %v, deletes = %d", api.exists, api.deletes)
 			}
 			return nil
 		},
 		Steps: []tfresource.TestStep{
 			{
-				Config: config("Acme", ""),
+				Config: config("Acme", "us", ""),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "id", projectTestID),
 					tfresource.TestCheckResourceAttr(addr, "deletion_protection", "true"),
@@ -430,15 +434,23 @@ resource "skycloak_project" "test" {
 				ImportStateVerifyIgnore: nil,
 			},
 			{
-				Config:      config("Acme", "true") + "\n",
+				Config:      config("Acme", "us", "true") + "\n",
 				Destroy:     true,
 				ExpectError: regexp.MustCompile(`deletion_protection = false`),
 			},
 			{
-				Config: config("Acme Renamed", "false"),
+				Config: config("Acme Renamed", "us", "false"),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "display_name", "Acme Renamed"),
 					tfresource.TestCheckResourceAttr(addr, "deletion_protection", "false"),
+				),
+			},
+			{
+				Config: config("Acme Renamed", "eu", "false"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "region", "eu"),
+					tfresource.TestCheckResourceAttr("data.skycloak_project.test", "address", "acme-x1.eu.skycloakid.com"),
+					tfresource.TestCheckResourceAttr("data.skycloak_project.test", "display_name", "Acme Renamed"),
 				),
 			},
 		},
