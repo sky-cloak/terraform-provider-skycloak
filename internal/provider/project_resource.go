@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -11,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
@@ -78,16 +80,19 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"display_name": schema.StringAttribute{
 				Required:            true,
+				Validators:          []validator.String{stringvalidator.LengthBetween(1, 100)},
 				MarkdownDescription: "A name for people, for example `Production`. 1 to 100 characters.",
 			},
 			"environment": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString("development"),
+				Validators:          []validator.String{stringvalidator.OneOf("production", "staging", "development")},
 				MarkdownDescription: "What the project is for: `production`, `staging` or `development`. A label only. Defaults to `development`.",
 			},
 			"region": schema.StringAttribute{
 				Required:            true,
+				Validators:          []validator.String{stringvalidator.OneOf("us", "eu")},
 				MarkdownDescription: "The region the project's users live in: `us` or `eu`. Changing it replaces the project.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
@@ -115,6 +120,7 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"state": schema.StringAttribute{
 				Computed:            true,
+				PlanModifiers:       useState,
 				MarkdownDescription: "Whether the project serves sign-in: `active`, `suspended` or `deleted`.",
 			},
 		},

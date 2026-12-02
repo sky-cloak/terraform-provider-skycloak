@@ -25,6 +25,8 @@ var (
 
 type skycloakProvider struct {
 	version string
+	// platformOptions adjust the Platform client; tests use it to trust a local server.
+	platformOptions []skycloak.Option
 }
 
 // New returns a factory for the Skycloak provider.
@@ -107,7 +109,7 @@ func (p *skycloakProvider) Configure(ctx context.Context, req provider.Configure
 		clients.keycloak = skycloak.New(endpoint, apiKey, apiVersion, userAgent)
 	}
 	if platformAPIKey != "" {
-		platform, err := skycloak.NewPlatform(platformEndpoint, platformAPIKey, userAgent)
+		platform, err := skycloak.NewPlatform(platformEndpoint, platformAPIKey, append([]skycloak.Option{userAgent}, p.platformOptions...)...)
 		if err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("platform_endpoint"), "Invalid Platform endpoint", err.Error())
 			return

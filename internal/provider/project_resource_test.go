@@ -2,16 +2,28 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
 )
@@ -273,4 +285,162 @@ func TestProjectNeedsPlatformKey(t *testing.T) {
 		!strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "SKYCLOAK_PLATFORM_API_KEY") {
 		t.Errorf("want an error naming the environment variable, got %v", resp.Diagnostics)
 	}
+}
+
+func TestProjectRegionChangeRequiresReplace(t *testing.T) {
+	sch := projectResourceSchema(t, &projectResource{})
+	attr, ok := sch.Schema.Attributes["region"].(rschema.StringAttribute)
+	if !ok {
+		t.Fatal("region is not a string attribute")
+	}
+	raw := projectValue(sch, "Acme", "development", boolPtr(true))
+	for _, c := range []struct {
+		plan    string
+		replace bool
+	}{{"eu", true}, {"us", false}} {
+		req := planmodifier.StringRequest{
+			Path:       path.Root("region"),
+			State:      tfsdk.State{Schema: sch.Schema, Raw: raw},
+			Plan:       tfsdk.Plan{Schema: sch.Schema, Raw: raw},
+			StateValue: types.StringValue("us"),
+			PlanValue:  types.StringValue(c.plan),
+		}
+		resp := &planmodifier.StringResponse{PlanValue: req.PlanValue}
+		for _, m := range attr.PlanModifiers {
+			m.PlanModifyString(context.Background(), req, resp)
+		}
+		if resp.RequiresReplace != c.replace {
+			t.Errorf("region us to %s: RequiresReplace = %v, want %v", c.plan, resp.RequiresReplace, c.replace)
+		}
+	}
+}
+
+// fakeProjectAPI serves the Platform API calls the project resource makes and
+// keeps one project between them.
+type fakeProjectAPI struct {
+	mu          sync.Mutex
+	exists      bool
+	displayName string
+	environment string
+	region      string
+	deletes     int
+}
+
+func (f *fakeProjectAPI) project() string {
+	return `{"id":"` + projectTestID + `","workspaceId":"` + projectTestWorkspace + `","name":"acme-x1","region":"` + f.region + `",` +
+		`"environment":"` + f.environment + `","displayName":"` + f.displayName + `","address":"acme-x1.` + f.region + `.skycloakid.com",` +
+		`"issuer":"https://acme-x1.` + f.region + `.skycloakid.com","createdAt":"2026-12-01T10:00:00Z","state":"active"}`
+}
+
+func (f *fakeProjectAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/v1/workspaces" {
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + projectTestWorkspace + `","name":"Acme","createdAt":"2026-12-01T10:00:00Z","status":"active"}]}`))
+		return
+	}
+	var in map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	str := func(k, def string) string {
+		if v, ok := in[k].(string); ok {
+			return v
+		}
+		return def
+	}
+	switch r.Method {
+	case http.MethodPost:
+		f.exists = true
+		f.displayName, f.region, f.environment = str("displayName", ""), str("region", ""), str("environment", "development")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(f.project()))
+	case http.MethodPatch:
+		f.displayName, f.environment = str("displayName", f.displayName), str("environment", f.environment)
+		_, _ = w.Write([]byte(f.project()))
+	case http.MethodDelete:
+		f.exists = false
+		f.deletes++
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		if !f.exists {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"not found"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(f.project()))
+	}
+}
+
+func TestProjectLifecycleThroughTerraform(t *testing.T) {
+	api := &fakeProjectAPI{}
+	srv := httptest.NewTLSServer(api)
+	defer srv.Close()
+
+	factories := map[string]func() (tfprotov6.ProviderServer, error){
+		"skycloak": providerserver.NewProtocol6WithError(&skycloakProvider{
+			version:         "test",
+			platformOptions: []skycloak.Option{skycloak.WithHTTPClient(srv.Client())},
+		}),
+	}
+	config := func(name, protection string) string {
+		extra := ""
+		if protection != "" {
+			extra = "  deletion_protection = " + protection + "\n"
+		}
+		return fmt.Sprintf(`
+provider "skycloak" {
+  platform_endpoint = %q
+  platform_api_key  = "pk_test"
+}
+
+resource "skycloak_project" "test" {
+  display_name = %q
+  region       = "us"
+%s}
+`, srv.URL, name, extra)
+	}
+	const addr = "skycloak_project.test"
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy: func(*terraform.State) error {
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			if api.exists || api.deletes != 1 {
+				return fmt.Errorf("project exists = %v, deletes = %d", api.exists, api.deletes)
+			}
+			return nil
+		},
+		Steps: []tfresource.TestStep{
+			{
+				Config: config("Acme", ""),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "id", projectTestID),
+					tfresource.TestCheckResourceAttr(addr, "deletion_protection", "true"),
+					tfresource.TestCheckResourceAttr(addr, "environment", "development"),
+					tfresource.TestCheckResourceAttr(addr, "address", "acme-x1.us.skycloakid.com"),
+					tfresource.TestCheckResourceAttr(addr, "state", "active"),
+				),
+			},
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateId:           projectTestID,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: nil,
+			},
+			{
+				Config:      config("Acme", "true") + "\n",
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(`deletion_protection = false`),
+			},
+			{
+				Config: config("Acme Renamed", "false"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "display_name", "Acme Renamed"),
+					tfresource.TestCheckResourceAttr(addr, "deletion_protection", "false"),
+				),
+			},
+		},
+	})
 }

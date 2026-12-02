@@ -110,6 +110,9 @@ func (c *PlatformClient) WorkspaceID(ctx context.Context) (string, error) {
 	}
 	switch n := len(resp.JSON200.Items); n {
 	case 1:
+		if resp.JSON200.Items[0].Id == nil {
+			return "", fmt.Errorf("the Platform API answered a workspace without an ID")
+		}
 		c.workspace.id = resp.JSON200.Items[0].Id.String()
 		return c.workspace.id, nil
 	case 0:
