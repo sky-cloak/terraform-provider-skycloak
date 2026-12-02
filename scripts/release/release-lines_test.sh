@@ -54,6 +54,8 @@ expect "no changelog entry is refused" 1 "" -- env LS_CODE=2 RUNS=1 CHANGELOG="$
 expect "a malformed version is refused" 64 "" -- env LS_CODE=2 RUNS=1 CHANGELOG="$tmp/with.md" "$here/check-v1-release.sh" 1.0.0 $sha
 
 # spec-sync-branches
+expect "a Platform sync targets main only" 0 '["main"]' -- env LS_CODE=2 "$here/spec-sync-branches.sh" platform
+expect "a Platform sync skips release lookups" 0 '["main"]' -- env LS_CODE=128 "$here/spec-sync-branches.sh" platform
 expect "before v1.0.0 the sync serves both lines" 0 '["main","release-0.x"]' -- env LS_CODE=2 "$here/spec-sync-branches.sh"
 expect "after v1.0.0 the sync serves main only" 0 '["main"]' -- env LS_CODE=0 "$here/spec-sync-branches.sh"
 expect "a failed lookup stops the sync plan" 1 "" -- env LS_CODE=128 "$here/spec-sync-branches.sh"

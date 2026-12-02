@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Prints the branches a spec sync serves as a JSON array: main always, and
-# release-0.x until v1.0.0 exists, since that line gets no releases after it. A
-# release-0.x that is absent on origin is left out, so a missing branch does not
-# fail a sync leg.
+# Usage: spec-sync-branches.sh [app|platform]
+# Prints the target branches as JSON. App syncs also serve release-0.x when
+# that branch exists and v1.0.0 has not been tagged.
 set -euo pipefail
+if [[ "${1:-app}" == platform ]]; then
+  echo '["main"]'
+  exit 0
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 git=${GIT_BIN:-git}
 exists=$("$here/tag-exists.sh" v1.0.0)
