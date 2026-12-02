@@ -157,7 +157,7 @@ func TestWorkspaceAPIKeyEphemeralCloseIgnoresNotFound(t *testing.T) {
 	api.mu.Unlock()
 
 	// The fake answers a delete of a missing key with 204; make it answer 404.
-	notFound := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	notFound := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"not found"}}`))
