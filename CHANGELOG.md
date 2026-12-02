@@ -7,6 +7,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `skycloak_project_app` resource and data source for the Platform API. An app belongs to a project; `client_type` and `project_id` replace the app, everything else changes in place. A confidential app's `client_secret` is sensitive and kept in the state from create, and the data source never returns it. `terraform import` takes `project_id/app_id`.
 - `skycloak_project` resource and data source for the Platform API. A project is created in the workspace the Platform API key belongs to; `display_name` and `environment` change in place, `region` replaces the project, and `name`, `address`, `issuer` and `state` are computed. `deletion_protection` is `true` by default and destroying the project fails with an error until it is set to `false` and applied. `terraform import` takes the project ID.
 - Provider arguments `platform_api_key` (sensitive, env `SKYCLOAK_PLATFORM_API_KEY`) and `platform_endpoint` (env `SKYCLOAK_PLATFORM_ENDPOINT`, default `https://api.skycloak.io`) for the Platform API. The repository now holds the Platform OpenAPI spec and its generated client next to the existing one, and `make generate` builds both.
 - `skycloak_cluster_features` manages the complete set of customer-enabled Keycloak feature flags in place. Plans warn about the restart. Set `apply_now` to restart immediately and wait for completion. Import takes the cluster ID.
