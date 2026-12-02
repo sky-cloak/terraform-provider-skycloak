@@ -18,7 +18,8 @@ const DefaultPlatformEndpoint = "https://api.skycloak.io"
 // retry transport, timeout and User-Agent as Client and authenticates with a
 // Platform API key sent as a bearer token.
 type PlatformClient struct {
-	gen *platformclient.ClientWithResponses
+	gen       *platformclient.ClientWithResponses
+	workspace workspaceCache
 }
 
 // NewPlatform builds a PlatformClient. endpoint defaults to

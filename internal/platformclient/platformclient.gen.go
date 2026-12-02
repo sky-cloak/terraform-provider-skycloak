@@ -45,15 +45,22 @@ const (
 
 // Defines values for ProjectState.
 const (
-	Active    ProjectState = "active"
-	Deleted   ProjectState = "deleted"
-	Suspended ProjectState = "suspended"
+	ProjectStateActive    ProjectState = "active"
+	ProjectStateDeleted   ProjectState = "deleted"
+	ProjectStateSuspended ProjectState = "suspended"
 )
 
 // Defines values for Region.
 const (
 	Eu Region = "eu"
 	Us Region = "us"
+)
+
+// Defines values for Role.
+const (
+	Admin  Role = "admin"
+	Owner  Role = "owner"
+	Viewer Role = "viewer"
 )
 
 // Defines values for Scope.
@@ -72,6 +79,12 @@ const (
 	UsersWrite         Scope = "users:write"
 	WorkspacesRead     Scope = "workspaces:read"
 	WorkspacesWrite    Scope = "workspaces:write"
+)
+
+// Defines values for WorkspaceStatus.
+const (
+	WorkspaceStatusActive    WorkspaceStatus = "active"
+	WorkspaceStatusSuspended WorkspaceStatus = "suspended"
 )
 
 // ApiKey An API key a workspace uses to call this API. Its secret is shown only once.
@@ -381,15 +394,58 @@ type ProjectState string
 // Region A region the engine runs in. A project's region is fixed when it is created.
 type Region string
 
+// Role A person's role in a workspace, from most to least power.
+type Role string
+
 // Scope What an API key may do: read or write one kind of resource, or one of the two acts only an
 // Owner may grant. A write scope never includes `projects:delete` or `signing_keys:rotate`.
 type Scope string
+
+// Workspace A customer workspace: the company that signs up. It owns its API keys and its projects, and
+// holds no end-user data.
+type Workspace struct {
+	CreatedAt *time.Time `json:"createdAt,omitempty"`
+	Id        *Id        `json:"id,omitempty"`
+
+	// Name The company's name, as the console shows it.
+	Name string `json:"name"`
+
+	// Role The signed-in person's role in this workspace, which the console shows its controls by.
+	// Absent when an API key reads the workspace.
+	Role *Role `json:"role,omitempty"`
+
+	// Status Whether the workspace is open to its members and API keys. While it is `suspended`, every
+	// call on it answers 403 with the code `workspace_suspended`, and the console shows a notice
+	// in place of its pages.
+	Status *WorkspaceStatus `json:"status,omitempty"`
+}
+
+// WorkspacePage A page of a list. Pass `nextCursor` back as `cursor` to read the next page.
+type WorkspacePage struct {
+	// Items The items on this page, oldest first.
+	Items []Workspace `json:"items"`
+
+	// NextCursor Set when more items follow; absent on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
+}
+
+// WorkspaceStatus Whether a workspace is open to its members and API keys.
+type WorkspaceStatus string
 
 // PageParametersCursor defines model for PageParameters.cursor.
 type PageParametersCursor = string
 
 // PageParametersLimit defines model for PageParameters.limit.
 type PageParametersLimit = int32
+
+// WorkspacesListParams defines parameters for WorkspacesList.
+type WorkspacesListParams struct {
+	// Limit The most items to return.
+	Limit *PageParametersLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The `nextCursor` of the previous page; absent for the first page.
+	Cursor *PageParametersCursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
 
 // ApiKeysListParams defines parameters for ApiKeysList.
 type ApiKeysListParams struct {
@@ -512,6 +568,12 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 
 // The interface specification for the client above.
 type ClientInterface interface {
+	// WorkspacesList request
+	WorkspacesList(ctx context.Context, params *WorkspacesListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// WorkspacesRead request
+	WorkspacesRead(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ApiKeyScopesList request
 	ApiKeyScopesList(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -572,6 +634,30 @@ type ClientInterface interface {
 
 	// AppsRotateSecret request
 	AppsRotateSecret(ctx context.Context, workspaceId Id, projectId Id, appId Id, reqEditors ...RequestEditorFn) (*http.Response, error)
+}
+
+func (c *Client) WorkspacesList(ctx context.Context, params *WorkspacesListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkspacesListRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkspacesRead(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkspacesReadRequest(c.Server, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
 }
 
 func (c *Client) ApiKeyScopesList(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -836,6 +922,105 @@ func (c *Client) AppsRotateSecret(ctx context.Context, workspaceId Id, projectId
 		return nil, err
 	}
 	return c.Client.Do(req)
+}
+
+// NewWorkspacesListRequest generates requests for WorkspacesList
+func NewWorkspacesListRequest(server string, params *WorkspacesListParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/workspaces")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", false, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", false, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewWorkspacesReadRequest generates requests for WorkspacesRead
+func NewWorkspacesReadRequest(server string, workspaceId Id) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "workspaceId", runtime.ParamLocationPath, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/workspaces/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
 }
 
 // NewApiKeyScopesListRequest generates requests for ApiKeyScopesList
@@ -1782,6 +1967,12 @@ func WithBaseURL(baseURL string) ClientOption {
 
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
+	// WorkspacesListWithResponse request
+	WorkspacesListWithResponse(ctx context.Context, params *WorkspacesListParams, reqEditors ...RequestEditorFn) (*WorkspacesListResponse, error)
+
+	// WorkspacesReadWithResponse request
+	WorkspacesReadWithResponse(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*WorkspacesReadResponse, error)
+
 	// ApiKeyScopesListWithResponse request
 	ApiKeyScopesListWithResponse(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*ApiKeyScopesListResponse, error)
 
@@ -1842,6 +2033,60 @@ type ClientWithResponsesInterface interface {
 
 	// AppsRotateSecretWithResponse request
 	AppsRotateSecretWithResponse(ctx context.Context, workspaceId Id, projectId Id, appId Id, reqEditors ...RequestEditorFn) (*AppsRotateSecretResponse, error)
+}
+
+type WorkspacesListResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *WorkspacePage
+	ApplicationproblemJSON400 *Error
+	ApplicationproblemJSON401 *Error
+	ApplicationproblemJSON403 *Error
+	ApplicationproblemJSON404 *Error
+	ApplicationproblemJSON429 *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r WorkspacesListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WorkspacesListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type WorkspacesReadResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *Workspace
+	ApplicationproblemJSON400 *Error
+	ApplicationproblemJSON401 *Error
+	ApplicationproblemJSON403 *Error
+	ApplicationproblemJSON404 *Error
+	ApplicationproblemJSON429 *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r WorkspacesReadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WorkspacesReadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
 }
 
 type ApiKeyScopesListResponse struct {
@@ -2302,6 +2547,24 @@ func (r AppsRotateSecretResponse) StatusCode() int {
 	return 0
 }
 
+// WorkspacesListWithResponse request returning *WorkspacesListResponse
+func (c *ClientWithResponses) WorkspacesListWithResponse(ctx context.Context, params *WorkspacesListParams, reqEditors ...RequestEditorFn) (*WorkspacesListResponse, error) {
+	rsp, err := c.WorkspacesList(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkspacesListResponse(rsp)
+}
+
+// WorkspacesReadWithResponse request returning *WorkspacesReadResponse
+func (c *ClientWithResponses) WorkspacesReadWithResponse(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*WorkspacesReadResponse, error) {
+	rsp, err := c.WorkspacesRead(ctx, workspaceId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkspacesReadResponse(rsp)
+}
+
 // ApiKeyScopesListWithResponse request returning *ApiKeyScopesListResponse
 func (c *ClientWithResponses) ApiKeyScopesListWithResponse(ctx context.Context, workspaceId Id, reqEditors ...RequestEditorFn) (*ApiKeyScopesListResponse, error) {
 	rsp, err := c.ApiKeyScopesList(ctx, workspaceId, reqEditors...)
@@ -2493,6 +2756,128 @@ func (c *ClientWithResponses) AppsRotateSecretWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParseAppsRotateSecretResponse(rsp)
+}
+
+// ParseWorkspacesListResponse parses an HTTP response from a WorkspacesListWithResponse call
+func ParseWorkspacesListResponse(rsp *http.Response) (*WorkspacesListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WorkspacesListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WorkspacePage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseWorkspacesReadResponse parses an HTTP response from a WorkspacesReadWithResponse call
+func ParseWorkspacesReadResponse(rsp *http.Response) (*WorkspacesReadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WorkspacesReadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Workspace
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	return response, nil
 }
 
 // ParseApiKeyScopesListResponse parses an HTTP response from a ApiKeyScopesListWithResponse call
