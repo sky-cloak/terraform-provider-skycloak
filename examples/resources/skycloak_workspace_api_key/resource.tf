@@ -7,9 +7,5 @@ resource "skycloak_workspace_api_key" "ci" {
   expires_at = "2027-12-31T00:00:00Z"
 }
 
-# Any change to a key replaces it: the old key is revoked and the new one gets
-# a new secret. The secret is known only when the key is created.
-output "ci_key_secret" {
-  value     = skycloak_workspace_api_key.ci.secret
-  sensitive = true
-}
+# Any change to a key replaces it: the old key is revoked and a new one is
+# issued. The secret is never stored in the state.

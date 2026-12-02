@@ -131,31 +131,27 @@ data "skycloak_workspace_api_key" "test" {
 				Config: config("ci", ""),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "id", "33333333-3333-4333-8333-000000000001"),
-					tfresource.TestCheckResourceAttr(addr, "secret", "secret-1"),
 					tfresource.TestCheckResourceAttr(addr, "scopes.#", "2"),
 					tfresource.TestCheckNoResourceAttr(addr, "project_id"),
 					tfresource.TestCheckNoResourceAttr(addr, "expires_at"),
 					tfresource.TestCheckResourceAttr(ds, "name", "ci"),
 					tfresource.TestCheckResourceAttr(ds, "prefix", "sk_ab12"),
-					tfresource.TestCheckNoResourceAttr(ds, "secret"),
 				),
 			},
 			{
-				ResourceName:            addr,
-				ImportState:             true,
-				ImportStateId:           "33333333-3333-4333-8333-000000000001",
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"secret"},
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateId:     "33333333-3333-4333-8333-000000000001",
+				ImportStateVerify: true,
 			},
 			{
-				// A change replaces the key: the old one is revoked and the new one has a new secret.
+				// A change replaces the key: the old one is revoked and a new one is issued.
 				Config: config("ci", `  project_id = "`+apiKeyTestProject+`"
   scopes     = ["projects:read"]
   expires_at = "2027-01-31T00:00:00Z"
 `),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "id", "33333333-3333-4333-8333-000000000002"),
-					tfresource.TestCheckResourceAttr(addr, "secret", "secret-2"),
 					tfresource.TestCheckResourceAttr(addr, "project_id", apiKeyTestProject),
 					tfresource.TestCheckResourceAttr(addr, "scopes.#", "1"),
 					tfresource.TestCheckResourceAttr(addr, "expires_at", "2027-01-31T00:00:00Z"),
@@ -176,6 +172,22 @@ data "skycloak_workspace_api_key" "test" {
 `),
 				PlanOnly: true,
 			},
+			{
+				// Removing scopes that were set replaces the key with one that has the default scopes.
+				Config: config("ci", `  project_id = "`+apiKeyTestProject+`"
+  expires_at = "2027-01-31T00:00:00Z"
+`),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "id", "33333333-3333-4333-8333-000000000003"),
+					tfresource.TestCheckResourceAttr(addr, "scopes.#", "2"),
+				),
+			},
+			{
+				Config: config("ci", `  project_id = "`+apiKeyTestProject+`"
+  expires_at = "2027-01-31T00:00:00Z"
+`),
+				PlanOnly: true,
+			},
 		},
 	})
 }
@@ -184,8 +196,9 @@ func TestWorkspaceAPIKeyRefusesBadValues(t *testing.T) {
 	srv := httptest.NewTLSServer(&fakeAPIKeyAPI{keys: map[string]map[string]any{}})
 	defer srv.Close()
 	for attr, re := range map[string]string{
-		`project_id = "acme"`:       `project ID`,
-		`expires_at = "next month"`: `RFC 3339`,
+		`project_id = "acme"`: `project ID`,
+		`project_id = "22222222-2222-4222-8222-22222222222A"`: `lower case`,
+		`expires_at = "next month"`:                           `RFC 3339`,
 	} {
 		tfresource.UnitTest(t, tfresource.TestCase{
 			ProtoV6ProviderFactories: apiKeyTestProvider(srv),
@@ -220,8 +233,8 @@ func apiKeySchema(t *testing.T) resource.SchemaResponse {
 
 func TestWorkspaceAPIKeySchema(t *testing.T) {
 	sch := apiKeySchema(t).Schema
-	if !sch.Attributes["secret"].IsSensitive() || !sch.Attributes["secret"].IsComputed() {
-		t.Error("secret must be computed and sensitive")
+	if _, ok := sch.Attributes["secret"]; ok {
+		t.Error("the secret must not be in the state")
 	}
 	if !sch.Attributes["name"].IsRequired() {
 		t.Error("name must be required")
@@ -231,7 +244,7 @@ func TestWorkspaceAPIKeySchema(t *testing.T) {
 			t.Errorf("%s must be optional", name)
 		}
 	}
-	for _, name := range []string{"id", "workspace_id", "prefix", "created_at", "secret"} {
+	for _, name := range []string{"id", "workspace_id", "prefix", "created_at"} {
 		if a := sch.Attributes[name]; !a.IsComputed() || a.IsOptional() || a.IsRequired() {
 			t.Errorf("%s must be computed only", name)
 		}
@@ -259,7 +272,7 @@ func TestWorkspaceAPIKeyReadDropsRevokedKey(t *testing.T) {
 	raw := tftypes.NewValue(typ, map[string]tftypes.Value{
 		"id": str("33333333-3333-4333-8333-000000000009"), "workspace_id": str(apiKeyTestWorkspace), "name": str("ci"),
 		"scopes":     tftypes.NewValue(typ.AttributeTypes["scopes"], []tftypes.Value{str("projects:read")}),
-		"project_id": null, "expires_at": null, "prefix": str("sk_ab12"), "created_at": str("2026-12-01T10:00:00Z"), "secret": str("kept"),
+		"project_id": null, "expires_at": null, "prefix": str("sk_ab12"), "created_at": str("2026-12-01T10:00:00Z"),
 	})
 	state := tfsdk.State{Schema: sch.Schema, Raw: raw}
 	resp := resource.ReadResponse{State: state}
@@ -350,4 +363,24 @@ func hasRequiresReplace(t *testing.T, attr rschema.Attribute, name string) bool 
 	}
 	t.Fatalf("%s: unexpected attribute type %T", name, attr)
 	return false
+}
+
+func TestScopesRemoved(t *testing.T) {
+	set := scopeSet([]string{"projects:read"})
+	null := types.SetNull(types.StringType)
+	for _, tc := range []struct {
+		name       string
+		configured string
+		config     types.Set
+		want       bool
+	}{
+		{"set then removed", "true", null, true},
+		{"never set", "false", null, false},
+		{"no record", "", null, false},
+		{"still set", "true", set, false},
+	} {
+		if got := scopesRemoved([]byte(tc.configured), tc.config); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }

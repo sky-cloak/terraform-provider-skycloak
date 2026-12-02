@@ -23,6 +23,7 @@ var (
 	_ resource.Resource                = (*workspaceAPIKeyResource)(nil)
 	_ resource.ResourceWithConfigure   = (*workspaceAPIKeyResource)(nil)
 	_ resource.ResourceWithImportState = (*workspaceAPIKeyResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*workspaceAPIKeyResource)(nil)
 )
 
 type workspaceAPIKeyResource struct{ client *skycloak.PlatformClient }
@@ -39,7 +40,6 @@ type workspaceAPIKeyModel struct {
 	ExpiresAt   types.String `tfsdk:"expires_at"`
 	Prefix      types.String `tfsdk:"prefix"`
 	CreatedAt   types.String `tfsdk:"created_at"`
-	Secret      types.String `tfsdk:"secret"`
 }
 
 func nullIfEmpty(s string) types.String {
@@ -57,8 +57,7 @@ func sameInstant(a, b string) bool {
 	return errA == nil && errB == nil && ta.Equal(tb)
 }
 
-// applyWorkspaceAPIKey copies what the API reports onto the model. The secret
-// is never part of a read, so it is left as it is, and an expiry that names the
+// applyWorkspaceAPIKey copies what the API reports onto the model. An expiry that names the
 // same moment as the configured one keeps its notation.
 func applyWorkspaceAPIKey(k *skycloak.WorkspaceAPIKey, m *workspaceAPIKeyModel) {
 	m.ID = types.StringValue(k.ID)
@@ -92,7 +91,7 @@ func (r *workspaceAPIKeyResource) Schema(_ context.Context, _ resource.SchemaReq
 		MarkdownDescription: "A Skycloak Platform API key of the workspace the Platform API key in use belongs to. " +
 			"The API has no update for a key, so changing `name`, `scopes`, `project_id` or `expires_at` replaces it: " +
 			"the old key is revoked and a new one with a new `secret` is issued. Destroying the resource revokes the key. " +
-			"The secret is shown once, when the key is created, so an imported key has no `secret`.",
+			"The secret is never stored in the state: use the `skycloak_workspace_api_key` ephemeral resource to receive a key's secret.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -115,13 +114,13 @@ func (r *workspaceAPIKeyResource) Schema(_ context.Context, _ resource.SchemaReq
 				Computed:    true,
 				ElementType: types.StringType,
 				MarkdownDescription: "What the key may do, for example `projects:read`. Left out, the key gets every read scope. " +
-					"A key made by a key can never hold a scope its maker lacks. Changing it replaces the key.",
+					"A key made by a key can never hold a scope its maker lacks. Changing it, or removing it after it was set, replaces the key.",
 				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown(), setplanmodifier.RequiresReplace()},
 			},
 			"project_id": schema.StringAttribute{
 				Optional: true,
 				Validators: []validator.String{stringvalidator.RegexMatches(uuidPattern,
-					"must be a project ID (UUID)")},
+					"must be a project ID (UUID in lower case)")},
 				MarkdownDescription: "The one project the key may act on. Left out, the key covers the whole workspace. Changing it replaces the key.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
@@ -142,13 +141,6 @@ func (r *workspaceAPIKeyResource) Schema(_ context.Context, _ resource.SchemaReq
 				Computed:            true,
 				MarkdownDescription: "When the key was created, as an RFC 3339 date and time.",
 				PlanModifiers:       useState,
-			},
-			"secret": schema.StringAttribute{
-				Computed:  true,
-				Sensitive: true,
-				MarkdownDescription: "The key's secret, sent as a bearer token. Known only from the apply that creates the key; " +
-					"the API never shows it again, so an imported key has none.",
-				PlanModifiers: useState,
 			},
 		},
 	}
@@ -200,7 +192,12 @@ func (r *workspaceAPIKeyResource) Create(ctx context.Context, req resource.Creat
 		return
 	}
 	applyWorkspaceAPIKey(created, &plan)
-	plan.Secret = types.StringValue(created.Secret)
+	// The API never shows the secret again, so it is dropped here and never stored.
+	configured := "false"
+	if in.Scopes != nil {
+		configured = "true"
+	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, scopesConfiguredKey, []byte(configured))...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -222,6 +219,28 @@ func (r *workspaceAPIKeyResource) Read(ctx context.Context, req resource.ReadReq
 	}
 	applyWorkspaceAPIKey(k, &state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// scopesConfiguredKey is the private state key that records whether the key was
+// created with scopes set in the configuration.
+const scopesConfiguredKey = "scopes_configured"
+
+// ModifyPlan replaces the key when scopes that were configured are removed: the
+// state holds the scopes the key has, so only this record can tell that the key
+// should go back to the default scopes.
+func (r *workspaceAPIKeyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var scopes types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("scopes"), &scopes)...)
+	was, diags := req.Private.GetKey(ctx, scopesConfiguredKey)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() || !scopesRemoved(was, scopes) {
+		return
+	}
+	resp.RequiresReplace = append(resp.RequiresReplace, path.Root("scopes"))
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("scopes"), types.SetUnknown(types.StringType))...)
 }
 
 // Update is never reached: every argument replaces the key.
@@ -252,6 +271,12 @@ func (r *workspaceAPIKeyResource) ImportState(ctx context.Context, req resource.
 }
 
 var (
-	uuidPattern    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	uuidPattern    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	rfc3339Pattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$`)
 )
+
+// scopesRemoved reports whether the key was created with scopes configured and
+// the configuration no longer sets them.
+func scopesRemoved(configured []byte, scopes types.Set) bool {
+	return string(configured) == "true" && scopes.IsNull()
+}

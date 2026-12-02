@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
@@ -19,8 +20,9 @@ import (
 
 // Ensure skycloakProvider satisfies the provider interfaces.
 var (
-	_ provider.Provider            = (*skycloakProvider)(nil)
-	_ provider.ProviderWithActions = (*skycloakProvider)(nil)
+	_ provider.Provider                       = (*skycloakProvider)(nil)
+	_ provider.ProviderWithActions            = (*skycloakProvider)(nil)
+	_ provider.ProviderWithEphemeralResources = (*skycloakProvider)(nil)
 )
 
 type skycloakProvider struct {
@@ -119,6 +121,7 @@ func (p *skycloakProvider) Configure(ctx context.Context, req provider.Configure
 	resp.ResourceData = clients
 	resp.DataSourceData = clients
 	resp.ActionData = clients
+	resp.EphemeralResourceData = clients
 }
 
 func (p *skycloakProvider) Resources(_ context.Context) []func() resource.Resource {
@@ -226,4 +229,8 @@ func platformDataSources() []func() datasource.DataSource {
 		NewProjectDataSource,
 		NewWorkspaceAPIKeyDataSource,
 	}
+}
+
+func (p *skycloakProvider) EphemeralResources(_ context.Context) []func() ephemeral.EphemeralResource {
+	return []func() ephemeral.EphemeralResource{NewWorkspaceAPIKeyEphemeralResource}
 }
