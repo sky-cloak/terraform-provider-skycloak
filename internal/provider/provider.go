@@ -120,7 +120,7 @@ func (p *skycloakProvider) Configure(ctx context.Context, req provider.Configure
 }
 
 func (p *skycloakProvider) Resources(_ context.Context) []func() resource.Resource {
-	return gateAll(keycloakProduct, gateResource, []func() resource.Resource{
+	return append(gateAll(platformProduct, gateResource, platformResources()), gateAll(keycloakProduct, gateResource, []func() resource.Resource{
 		NewClusterResource,
 		NewRealmResource,
 		NewApplicationResource,
@@ -155,7 +155,7 @@ func (p *skycloakProvider) Resources(_ context.Context) []func() resource.Resour
 		NewRealmExportResource,
 		NewRealmImportResource,
 		NewOpenFGAInstanceResource,
-	})
+	})...)
 }
 
 func (p *skycloakProvider) Actions(_ context.Context) []func() action.Action {
@@ -169,7 +169,7 @@ func (p *skycloakProvider) Actions(_ context.Context) []func() action.Action {
 }
 
 func (p *skycloakProvider) DataSources(_ context.Context) []func() datasource.DataSource {
-	return gateAll(keycloakProduct, gateDataSource, []func() datasource.DataSource{
+	return append(gateAll(platformProduct, gateDataSource, platformDataSources()), gateAll(keycloakProduct, gateDataSource, []func() datasource.DataSource{
 		NewClusterDataSource,
 		NewClusterLocationsDataSource,
 		NewClusterTypesDataSource,
@@ -199,7 +199,7 @@ func (p *skycloakProvider) DataSources(_ context.Context) []func() datasource.Da
 		NewWebhookSubscriptionsDataSource,
 		NewWebhookEventTypesDataSource,
 		NewOpenFGAInstanceDataSource,
-	})
+	})...)
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -209,4 +209,17 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// platformResources and platformDataSources list what needs a Platform API key.
+func platformResources() []func() resource.Resource {
+	return []func() resource.Resource{
+		NewProjectResource,
+	}
+}
+
+func platformDataSources() []func() datasource.DataSource {
+	return []func() datasource.DataSource{
+		NewProjectDataSource,
+	}
 }
