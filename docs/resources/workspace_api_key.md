@@ -3,12 +3,12 @@
 page_title: "skycloak_workspace_api_key Resource - skycloak"
 subcategory: ""
 description: |-
-  A Skycloak Platform API key of the workspace the Platform API key in use belongs to. The API has no update for a key, so changing name, scopes, project_id or expires_at replaces it: the old key is revoked and a new one is issued. Destroying the resource revokes the key. The secret is never stored in the state: use the skycloak_workspace_api_key ephemeral resource to receive a key's secret.
+  A Skycloak Platform API key of the workspace the Platform API key in use belongs to. The API has no update for a key, so changing name, scopes, project_id or expires_at replaces it: the old key is revoked and a new one with a new secret is issued. Destroying the resource revokes the key. The secret is never stored in the state: use the skycloak_workspace_api_key ephemeral resource to receive a key's secret.
 ---
 
 # skycloak_workspace_api_key (Resource)
 
-A Skycloak Platform API key of the workspace the Platform API key in use belongs to. The API has no update for a key, so changing `name`, `scopes`, `project_id` or `expires_at` replaces it: the old key is revoked and a new one is issued. Destroying the resource revokes the key. The secret is never stored in the state: use the `skycloak_workspace_api_key` ephemeral resource to receive a key's secret.
+A Skycloak Platform API key of the workspace the Platform API key in use belongs to. The API has no update for a key, so changing `name`, `scopes`, `project_id` or `expires_at` replaces it: the old key is revoked and a new one with a new `secret` is issued. Destroying the resource revokes the key. The secret is never stored in the state: use the `skycloak_workspace_api_key` ephemeral resource to receive a key's secret.
 
 ## Example Usage
 
