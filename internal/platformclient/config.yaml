@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/HEAD/configuration-schema.json
+package: platformclient
+generate:
+  models: true
+  client: true
+output: platformclient.gen.go
+output-options:
+  nullable-type: true
+  include-tags:
+    - Projects
+    - Apps
+    - API keys
+  exclude-operation-ids:
+    - McpServers_list
+    - McpServers_create
+    - McpServers_read
+    - McpServers_update
+    - McpServers_delete
+    - McpServerMetadata_read
+    - Projects_restore
