@@ -1,11 +1,8 @@
 name: spec-sync
 
-# Regenerates the API client from the app release prod serves and opens a PR on
-# main and, until v1.0.0 exists, on release-0.x. A
-# sync that builds and tests cleanly merges itself once its checks pass, and
-# ships with the next release. Runs when app releases or rolls back
-# (repository_dispatch: openapi-updated, carrying the tag), or by hand with a
-# tag. No schedule: guessing the latest release would sync past a rollback.
+# App notifications carry a release tag and sync main and, until v1.0.0,
+# release-0.x. Manual runs also sync the app spec from a release tag.
+# Platform notifications carry a commit SHA and sync main.
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +11,7 @@ on:
         required: true
         type: string
   repository_dispatch:
-    types: [openapi-updated]
+    types: [openapi-updated, api-spec-updated]
 
 permissions:
   contents: read
@@ -22,13 +19,15 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: spec-sync
+  group: spec-sync-${{ github.event.action == 'api-spec-updated' && 'platform' || 'app' }}
   cancel-in-progress: false
 
+env:
+  SPEC_SOURCE: ${{ github.event.action == 'api-spec-updated' && 'platform' || 'app' }}
+
 jobs:
-  # The branches to sync: main, and release-0.x until v1.0.0 exists.
   plan:
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     outputs:
       branches: ${{ steps.branches.outputs.branches }}
     steps:
@@ -37,7 +36,7 @@ jobs:
         id: branches
         run: |
           set -euo pipefail
-          branches=$(scripts/release/spec-sync-branches.sh)
+          branches=$(scripts/release/spec-sync-branches.sh "$SPEC_SOURCE")
           echo "branches=$branches" >> "$GITHUB_OUTPUT"
 
   sync:
@@ -46,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         branch: ${{ fromJSON(needs.plan.outputs.branches) }}
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     env:
       VERIFY_ATTEMPTS: 3
     steps:
@@ -57,20 +56,24 @@ jobs:
         with:
           go-version: "1.25"
 
-      # Only ever a released app tag, which app cuts after prod deploys, so this
-      # can never publish support for an API prod does not serve.
-      - name: Pick the app release to sync from
+      - name: Resolve the source ref
         id: ref
         env:
-          REF: ${{ github.event.client_payload.ref || inputs.ref }}
+          APP_REF: ${{ github.event.client_payload.ref || inputs.ref }}
+          PLATFORM_REF: ${{ github.event.client_payload.sha }}
         run: |
           set -euo pipefail
           # An assignment, not echo "$(...)": inside echo a refusal would be
           # swallowed and the fetch below would silently read the default branch.
-          ref=$(scripts/release/resolve-spec-ref.sh "$REF")
+          ref=$APP_REF
+          if [[ "$SPEC_SOURCE" == platform ]]; then
+            ref=$PLATFORM_REF
+          fi
+          ref=$(scripts/release/resolve-spec-ref.sh "$ref" "$SPEC_SOURCE")
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-      - name: Fetch the OpenAPI spec at that release
+      - name: Fetch the app spec at the release tag
+        if: env.SPEC_SOURCE == 'app'
         env:
           GH_TOKEN: ${{ secrets.OPENAPI_SOURCE_TOKEN }}
           REF: ${{ steps.ref.outputs.ref }}
@@ -89,8 +92,33 @@ jobs:
             exit 1
           fi
 
-      - name: Regenerate the API client
-        run: make generate
+      - name: Fetch the Platform spec at the deployed commit
+        if: env.SPEC_SOURCE == 'platform'
+        env:
+          GH_TOKEN: ${{ secrets.PLATFORM_OPENAPI_SOURCE_TOKEN }}
+          SPEC_REPO: ${{ vars.PLATFORM_OPENAPI_SPEC_REPO }}
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?set PLATFORM_OPENAPI_SOURCE_TOKEN}"
+          : "${SPEC_REPO:?set PLATFORM_OPENAPI_SPEC_REPO}"
+          : "${REF:?no commit SHA resolved}"
+          # Verify the SHA identifies a commit before fetching the file.
+          gh api --silent "repos/$SPEC_REPO/git/commits/$REF"
+          gh api --method GET "repos/$SPEC_REPO/contents/api/openapi.yaml" \
+            -f "ref=$REF" -H "Accept: application/vnd.github.raw" > internal/platformclient/openapi.yaml
+          if ! head -1 internal/platformclient/openapi.yaml | grep -q '^openapi:'; then
+            echo "::error::not an OpenAPI document at $REF"
+            exit 1
+          fi
+
+      - name: Regenerate the app client
+        if: env.SPEC_SOURCE == 'app'
+        run: go generate ./internal/apiclient/...
+
+      - name: Regenerate the Platform client
+        if: env.SPEC_SOURCE == 'platform'
+        run: go generate ./internal/platformclient/...
 
       # The plan-level tests drive the provider through the Terraform CLI. Install
       # it here (same as test.yml) so they find it on PATH instead of downloading
@@ -120,6 +148,7 @@ jobs:
           exit 1
 
       - name: Compute API coverage report
+        if: env.SPEC_SOURCE == 'app'
         id: coverage
         run: |
           {
@@ -138,6 +167,7 @@ jobs:
           private-key: ${{ secrets.RELEASER_PRIVATE_KEY }}
 
       - name: Open PR if the spec changed
+        if: env.SPEC_SOURCE == 'app'
         id: pr
         uses: peter-evans/create-pull-request@v6
         with:
@@ -159,6 +189,25 @@ jobs:
             ```
 
             Operations listed as "not yet exposed" are candidates for new resources/tools.
+
+      - name: Open PR if the Platform spec changed
+        if: env.SPEC_SOURCE == 'platform'
+        id: platform-pr
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: chore/openapi-sync-platform
+          base: main
+          add-paths: |
+            internal/platformclient/openapi.yaml
+            internal/platformclient/platformclient.gen.go
+          title: "chore: sync Platform OpenAPI spec"
+          commit-message: "chore: sync Platform OpenAPI spec"
+          delete-branch: true
+          body: |
+            Update the Platform OpenAPI spec and regenerate the client from commit `${{ steps.ref.outputs.ref }}`.
+
+            Build and tests after regeneration: **${{ steps.verify.outcome }}**.
 
       # Merges only when regeneration built and tested, and only once the PR's
       # required checks pass; an earlier auto-merge is withdrawn if this update broke.
@@ -184,11 +233,15 @@ jobs:
       # Only fails when a sync PR exists. With no spec change there is nothing to
       # fix or release, so a verify failure must not turn the run red.
       - name: Fail the run when the sync PR does not build or test
-        if: steps.pr.outputs.pull-request-number != '' && steps.verify.outcome == 'failure'
+        if: >-
+          (steps.pr.outputs.pull-request-number != '' || steps.platform-pr.outputs.pull-request-number != '') &&
+          steps.verify.outcome == 'failure'
         run: |
           echo "::error::Build/test failed after regeneration (after $VERIFY_ATTEMPTS attempts). If the log shows a compile or test error, fix the generated-code consumers on the sync PR, then merge it by hand; it ships with the next release. If it shows a download/network error, re-run the job."
           exit 1
 
       - name: Warn when build/test failed but the spec did not change
-        if: steps.pr.outputs.pull-request-number == '' && steps.verify.outcome == 'failure'
+        if: >-
+          steps.pr.outputs.pull-request-number == '' && steps.platform-pr.outputs.pull-request-number == '' &&
+          steps.verify.outcome == 'failure'
         run: echo "::warning::Build/test failed after regeneration (after $VERIFY_ATTEMPTS attempts), but the spec did not change so there is no sync PR and nothing to release. If the log shows a download/network error, re-run the job."
