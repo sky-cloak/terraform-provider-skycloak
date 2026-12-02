@@ -72,7 +72,16 @@ func resolve(data any, p product, typeName string) (client any, summary, detail 
 // gateResource wraps a resource so it receives the client for its product, and
 // so that planning it fails when that product's key is missing.
 func gateResource(p product, newResource func() resource.Resource) func() resource.Resource {
-	return func() resource.Resource { return &gatedResource{Resource: newResource(), product: p} }
+	return func() resource.Resource {
+		inner := newResource()
+		g := &gatedResource{Resource: inner, product: p}
+		// Identity is only declared when the wrapped resource declares it, so
+		// the wrapper never adds an identity schema of its own.
+		if _, ok := inner.(resource.ResourceWithIdentity); ok {
+			return &gatedIdentityResource{gatedResource: g}
+		}
+		return g
+	}
 }
 
 type gatedResource struct {
@@ -81,10 +90,16 @@ type gatedResource struct {
 }
 
 var (
-	_ resource.ResourceWithConfigure      = (*gatedResource)(nil)
-	_ resource.ResourceWithImportState    = (*gatedResource)(nil)
-	_ resource.ResourceWithModifyPlan     = (*gatedResource)(nil)
-	_ resource.ResourceWithValidateConfig = (*gatedResource)(nil)
+	_ resource.ResourceWithConfigure        = (*gatedResource)(nil)
+	_ resource.ResourceWithConfigValidators = (*gatedResource)(nil)
+	_ resource.ResourceWithImportState      = (*gatedResource)(nil)
+	_ resource.ResourceWithModifyPlan       = (*gatedResource)(nil)
+	_ resource.ResourceWithMoveState        = (*gatedResource)(nil)
+	_ resource.ResourceWithUpgradeState     = (*gatedResource)(nil)
+	_ resource.ResourceWithValidateConfig   = (*gatedResource)(nil)
+
+	_ resource.ResourceWithIdentity        = (*gatedIdentityResource)(nil)
+	_ resource.ResourceWithUpgradeIdentity = (*gatedIdentityResource)(nil)
 )
 
 func (g *gatedResource) typeName(ctx context.Context) string {
@@ -127,6 +142,44 @@ func (g *gatedResource) ValidateConfig(ctx context.Context, req resource.Validat
 	if inner, ok := g.Resource.(resource.ResourceWithValidateConfig); ok {
 		inner.ValidateConfig(ctx, req, resp)
 	}
+}
+
+func (g *gatedResource) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
+	if inner, ok := g.Resource.(resource.ResourceWithConfigValidators); ok {
+		return inner.ConfigValidators(ctx)
+	}
+	return nil
+}
+
+func (g *gatedResource) MoveState(ctx context.Context) []resource.StateMover {
+	if inner, ok := g.Resource.(resource.ResourceWithMoveState); ok {
+		return inner.MoveState(ctx)
+	}
+	return nil
+}
+
+func (g *gatedResource) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	if inner, ok := g.Resource.(resource.ResourceWithUpgradeState); ok {
+		return inner.UpgradeState(ctx)
+	}
+	return nil
+}
+
+// gatedIdentityResource is a gatedResource whose wrapped resource declares a
+// resource identity.
+type gatedIdentityResource struct {
+	*gatedResource
+}
+
+func (g *gatedIdentityResource) IdentitySchema(ctx context.Context, req resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+	g.Resource.(resource.ResourceWithIdentity).IdentitySchema(ctx, req, resp)
+}
+
+func (g *gatedIdentityResource) UpgradeIdentity(ctx context.Context) map[int64]resource.IdentityUpgrader {
+	if inner, ok := g.Resource.(resource.ResourceWithUpgradeIdentity); ok {
+		return inner.UpgradeIdentity(ctx)
+	}
+	return nil
 }
 
 // gateDataSource is gateResource for data sources.

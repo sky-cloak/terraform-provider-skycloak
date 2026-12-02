@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/platformclient"
@@ -20,14 +21,20 @@ type PlatformClient struct {
 }
 
 // NewPlatform builds a PlatformClient. endpoint defaults to
-// DefaultPlatformEndpoint when empty.
-func NewPlatform(endpoint, apiKey string, opts ...Option) *PlatformClient {
+// DefaultPlatformEndpoint when empty; a value that is not an absolute http or
+// https URL is an error.
+func NewPlatform(endpoint, apiKey string, opts ...Option) (*PlatformClient, error) {
+	if endpoint == "" {
+		endpoint = DefaultPlatformEndpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("invalid platform endpoint %q: want an absolute http or https URL", endpoint)
+	}
+
 	cfg := &config{httpClient: &http.Client{Timeout: 30 * time.Second}, userAgent: "skycloak-go/dev"}
 	for _, o := range opts {
 		o(cfg)
-	}
-	if endpoint == "" {
-		endpoint = DefaultPlatformEndpoint
 	}
 	cfg.httpClient.Transport = &retryTransport{base: cfg.httpClient.Transport, maxRetries: 4}
 
@@ -45,10 +52,9 @@ func NewPlatform(endpoint, apiKey string, opts ...Option) *PlatformClient {
 		platformclient.WithRequestEditorFn(editor),
 	)
 	if err != nil {
-		// NewClientWithResponses only errors on an unparseable server URL.
-		panic(fmt.Sprintf("skycloak: invalid platform endpoint %q: %v", endpoint, err))
+		return nil, fmt.Errorf("invalid platform endpoint %q: %w", endpoint, err)
 	}
-	return &PlatformClient{gen: gen}
+	return &PlatformClient{gen: gen}, nil
 }
 
 // API returns the generated Platform API client for the calls the facade does

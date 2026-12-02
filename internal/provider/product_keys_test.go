@@ -151,7 +151,10 @@ func TestGatedResourceNamesAttributeAndEnvVar(t *testing.T) {
 
 func TestGatedResourceGetsItsProductClient(t *testing.T) {
 	keycloak := skycloak.New("", "sk_sc_test_aaa_bbb", "")
-	platform := skycloak.NewPlatform("", "platform-key")
+	platform, err := skycloak.NewPlatform("", "platform-key")
+	if err != nil {
+		t.Fatal(err)
+	}
 	clients := &providerClients{keycloak: keycloak, platform: platform}
 
 	for _, tc := range []struct {
@@ -228,4 +231,34 @@ resource "skycloak_cluster" "test" {
 			},
 		},
 	})
+}
+
+type richStubResource struct{ stubResource }
+
+func (richStubResource) ConfigValidators(context.Context) []fwresource.ConfigValidator { return nil }
+
+func (richStubResource) UpgradeState(context.Context) map[int64]fwresource.StateUpgrader {
+	return map[int64]fwresource.StateUpgrader{0: {}}
+}
+
+func (richStubResource) IdentitySchema(context.Context, fwresource.IdentitySchemaRequest, *fwresource.IdentitySchemaResponse) {
+}
+
+func TestGatedResourceKeepsOptionalInterfaces(t *testing.T) {
+	r := gateResource(keycloakProduct, func() fwresource.Resource { return &richStubResource{} })()
+	if _, ok := r.(fwresource.ResourceWithConfigValidators); !ok {
+		t.Error("config validators are hidden")
+	}
+	up, ok := r.(fwresource.ResourceWithUpgradeState)
+	if !ok || len(up.UpgradeState(context.Background())) != 1 {
+		t.Error("state upgraders are hidden")
+	}
+	if _, ok := r.(fwresource.ResourceWithIdentity); !ok {
+		t.Error("identity is hidden")
+	}
+
+	plain := gateResource(keycloakProduct, func() fwresource.Resource { return &stubResource{} })()
+	if _, ok := plain.(fwresource.ResourceWithIdentity); ok {
+		t.Error("identity is declared for a resource without one")
+	}
 }

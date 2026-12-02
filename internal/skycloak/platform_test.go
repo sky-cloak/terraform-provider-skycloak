@@ -19,7 +19,10 @@ func TestNewPlatformSendsBearerKeyAndUserAgent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewPlatform(srv.URL, "pk_test", WithUserAgent("terraform-provider-skycloak/test"))
+	c, err := NewPlatform(srv.URL, "pk_test", WithUserAgent("terraform-provider-skycloak/test"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := c.API().ApiKeyScopesListWithResponse(context.Background(), uuid.Nil); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +51,10 @@ func TestNewPlatformRetriesTransientStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewPlatform(srv.URL, "pk_test")
+	c, err := NewPlatform(srv.URL, "pk_test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	resp, err := c.API().ApiKeyScopesListWithResponse(context.Background(), uuid.Nil)
 	if err != nil {
 		t.Fatal(err)
@@ -59,8 +65,19 @@ func TestNewPlatformRetriesTransientStatus(t *testing.T) {
 }
 
 func TestNewPlatformDefaultEndpoint(t *testing.T) {
-	c := NewPlatform("", "pk_test")
+	c, err := NewPlatform("", "pk_test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := c.API().ClientInterface.(*platformclient.Client).Server; got != DefaultPlatformEndpoint+"/" {
 		t.Errorf("server = %q, want %q", got, DefaultPlatformEndpoint+"/")
+	}
+}
+
+func TestNewPlatformRejectsMalformedEndpoint(t *testing.T) {
+	for _, endpoint := range []string{"api.skycloak.io", "ftp://api.skycloak.io", "https://", "http://[::1", "/path"} {
+		if _, err := NewPlatform(endpoint, "pk_test"); err == nil {
+			t.Errorf("endpoint %q: want an error", endpoint)
+		}
 	}
 }

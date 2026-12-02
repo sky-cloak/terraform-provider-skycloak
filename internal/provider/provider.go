@@ -107,7 +107,12 @@ func (p *skycloakProvider) Configure(ctx context.Context, req provider.Configure
 		clients.keycloak = skycloak.New(endpoint, apiKey, apiVersion, userAgent)
 	}
 	if platformAPIKey != "" {
-		clients.platform = skycloak.NewPlatform(platformEndpoint, platformAPIKey, userAgent)
+		platform, err := skycloak.NewPlatform(platformEndpoint, platformAPIKey, userAgent)
+		if err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("platform_endpoint"), "Invalid Platform endpoint", err.Error())
+			return
+		}
+		clients.platform = platform
 	}
 	resp.ResourceData = clients
 	resp.DataSourceData = clients
