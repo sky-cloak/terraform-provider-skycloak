@@ -2291,9 +2291,12 @@ type FieldError struct {
 // GeoBlockingConfig defines model for GeoBlockingConfig.
 type GeoBlockingConfig struct {
 	// Countries ISO 3166-1 alpha-2 country codes. Overseas territories have their own codes, distinct from their mainland: for example `GP` (Guadeloupe), `MQ` (Martinique) and `RE` (Réunion) are not covered by `FR`, so an allowlist for France and its overseas territories must list them explicitly.
-	Countries []string        `json:"countries" validate:"dive,iso3166_1_alpha2"`
-	Enabled   bool            `json:"enabled"`
-	Mode      GeoBlockingMode `json:"mode"`
+	Countries []string `json:"countries" validate:"dive,iso3166_1_alpha2"`
+	Enabled   bool     `json:"enabled"`
+
+	// GeoExceptionIpsOrCidrs IPv4 and IPv6 addresses and CIDRs that skip only the country check. Bypasses, the cluster deny list and path rules still apply to them first. At most 50 entries. IPv4 CIDRs must be /16 or narrower and IPv6 CIDRs /48 or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Omit the field to keep the current list; send an empty list to clear it.
+	GeoExceptionIpsOrCidrs *[]string       `json:"geo_exception_ips_or_cidrs,omitempty"`
+	Mode                   GeoBlockingMode `json:"mode"`
 }
 
 // GeoBlockingMode defines model for GeoBlockingMode.
