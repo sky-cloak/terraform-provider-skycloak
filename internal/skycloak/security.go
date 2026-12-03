@@ -90,6 +90,8 @@ type GeoBlocking struct {
 	Enabled   bool
 	Mode      string
 	Countries []string
+	// ExceptionIPsOrCIDRs skip only the country check.
+	ExceptionIPsOrCIDRs []string
 }
 
 // BotManagement configures bot detection and challenges.
@@ -157,7 +159,7 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 		out.WAF = w
 	}
 	if c.GeoBlocking != nil {
-		out.GeoBlocking = &GeoBlocking{Enabled: c.GeoBlocking.Enabled, Mode: string(c.GeoBlocking.Mode), Countries: c.GeoBlocking.Countries}
+		out.GeoBlocking = &GeoBlocking{Enabled: c.GeoBlocking.Enabled, Mode: string(c.GeoBlocking.Mode), Countries: c.GeoBlocking.Countries, ExceptionIPsOrCIDRs: derefSlice(c.GeoBlocking.GeoExceptionIpsOrCidrs)}
 	}
 	if c.BotManagement != nil {
 		out.BotManagement = &BotManagement{
@@ -243,7 +245,8 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 		c.Waf = w
 	}
 	if s.GeoBlocking != nil {
-		c.GeoBlocking = &apiclient.GeoBlockingConfig{Enabled: s.GeoBlocking.Enabled, Mode: apiclient.GeoBlockingMode(s.GeoBlocking.Mode), Countries: s.GeoBlocking.Countries}
+		exceptions := append([]string{}, s.GeoBlocking.ExceptionIPsOrCIDRs...)
+		c.GeoBlocking = &apiclient.GeoBlockingConfig{Enabled: s.GeoBlocking.Enabled, Mode: apiclient.GeoBlockingMode(s.GeoBlocking.Mode), Countries: s.GeoBlocking.Countries, GeoExceptionIpsOrCidrs: &exceptions}
 	}
 	if s.BotManagement != nil {
 		b := &apiclient.BotManagementConfig{Enabled: s.BotManagement.Enabled, Mode: apiclient.SecurityMode(s.BotManagement.Mode), ChallengeMode: apiclient.BotChallengeMode(s.BotManagement.ChallengeMode)}

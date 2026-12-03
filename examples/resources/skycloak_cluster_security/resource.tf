@@ -27,6 +27,9 @@ resource "skycloak_cluster_security" "production" {
     enabled   = true
     mode      = "blocklist"
     countries = ["KP", "RU"]
+
+    # Addresses that skip only the country check; every other check still applies.
+    geo_exception_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/48"]
   }
 
   bot_management = {

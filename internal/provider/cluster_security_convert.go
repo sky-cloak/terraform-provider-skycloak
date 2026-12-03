@@ -54,7 +54,7 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 	}
 
 	if g := m.GeoBlocking; g != nil {
-		sec.GeoBlocking = &skycloak.GeoBlocking{Enabled: g.Enabled.ValueBool(), Mode: g.Mode.ValueString(), Countries: stringListToSlice(ctx, g.Countries, diags)}
+		sec.GeoBlocking = &skycloak.GeoBlocking{Enabled: g.Enabled.ValueBool(), Mode: g.Mode.ValueString(), Countries: stringListToSlice(ctx, g.Countries, diags), ExceptionIPsOrCIDRs: stringListToSlice(ctx, g.GeoExceptionIPsOrCIDRs, diags)}
 	}
 
 	if b := m.BotManagement; b != nil {
@@ -121,7 +121,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 	}
 
 	if g := sec.GeoBlocking; g != nil {
-		m.GeoBlocking = &geoBlockingModel{Enabled: types.BoolValue(g.Enabled), Mode: types.StringValue(g.Mode), Countries: sliceToStringList(ctx, g.Countries, diags)}
+		m.GeoBlocking = &geoBlockingModel{Enabled: types.BoolValue(g.Enabled), Mode: types.StringValue(g.Mode), Countries: sliceToStringList(ctx, g.Countries, diags), GeoExceptionIPsOrCIDRs: sliceToStringList(ctx, g.ExceptionIPsOrCIDRs, diags)}
 	} else {
 		m.GeoBlocking = nil
 	}

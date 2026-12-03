@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -92,5 +93,51 @@ func TestClusterSecurityManagedCAPTCHA(t *testing.T) {
 	}
 	if !strings.Contains(putBody, `"enabled_realms":["customers"]`) || strings.Contains(putBody, `"old"`) {
 		t.Fatalf("managed captcha not applied: %s", putBody)
+	}
+}
+
+func TestClusterSecurityGeoExceptionList(t *testing.T) {
+	const cuid = "11111111-1111-4111-8111-111111111111"
+	var putBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, `{"geo_blocking":{"enabled":true,"mode":"allowlist","countries":["US"],"geo_exception_ips_or_cidrs":["192.0.2.1","198.51.100.0/24"]}}`)
+		default:
+			raw, _ := io.ReadAll(r.Body)
+			putBody = string(raw)
+			writeJSON(w, 200, putBody)
+		}
+	}))
+	defer srv.Close()
+
+	c := newTestClient(srv.URL)
+	got, err := c.GetClusterSecurity(context.Background(), cuid)
+	if err != nil || got.GeoBlocking == nil {
+		t.Fatalf("GetClusterSecurity: %+v, %v", got, err)
+	}
+	if want := []string{"192.0.2.1", "198.51.100.0/24"}; !reflect.DeepEqual(got.GeoBlocking.ExceptionIPsOrCIDRs, want) {
+		t.Fatalf("exception list = %v, want %v", got.GeoBlocking.ExceptionIPsOrCIDRs, want)
+	}
+
+	_, err = c.UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{
+		GeoBlocking: &GeoBlocking{Enabled: true, Mode: "allowlist", Countries: []string{"US"}, ExceptionIPsOrCIDRs: []string{"203.0.113.10", "2001:db8::/48"}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateClusterSecurity: %v", err)
+	}
+	if !strings.Contains(putBody, `"geo_exception_ips_or_cidrs":["203.0.113.10","2001:db8::/48"]`) {
+		t.Fatalf("update body missing the exception list: %s", putBody)
+	}
+
+	// A configuration without the list sends an empty one, which clears it.
+	_, err = c.UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{
+		GeoBlocking: &GeoBlocking{Enabled: true, Mode: "allowlist", Countries: []string{"US"}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateClusterSecurity: %v", err)
+	}
+	if !strings.Contains(putBody, `"geo_exception_ips_or_cidrs":[]`) {
+		t.Fatalf("update body does not clear the exception list: %s", putBody)
 	}
 }

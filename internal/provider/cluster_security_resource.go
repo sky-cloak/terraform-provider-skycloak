@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
@@ -78,9 +79,10 @@ type wafModel struct {
 }
 
 type geoBlockingModel struct {
-	Enabled   types.Bool   `tfsdk:"enabled"`
-	Mode      types.String `tfsdk:"mode"`
-	Countries types.List   `tfsdk:"countries"`
+	Enabled                types.Bool   `tfsdk:"enabled"`
+	Mode                   types.String `tfsdk:"mode"`
+	Countries              types.List   `tfsdk:"countries"`
+	GeoExceptionIPsOrCIDRs types.List   `tfsdk:"geo_exception_ips_or_cidrs"`
 }
 
 type botManagementModel struct {
@@ -201,6 +203,12 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 					"enabled":   schema.BoolAttribute{Required: true, MarkdownDescription: "Whether geo-blocking is enabled."},
 					"mode":      schema.StringAttribute{Required: true, MarkdownDescription: "`allowlist` or `blocklist`."},
 					"countries": schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "ISO 3166-1 alpha-2 country codes."},
+					"geo_exception_ips_or_cidrs": schema.ListAttribute{
+						Optional:            true,
+						ElementType:         types.StringType,
+						Validators:          []validator.List{geoExceptionEntries()},
+						MarkdownDescription: "IPv4 and IPv6 addresses and CIDRs that skip only the country check. Bypasses, the cluster deny list and path rules still apply to them first. At most 50 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/48` or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Removing the attribute clears the list.",
+					},
 				},
 			},
 			"bot_management": schema.SingleNestedAttribute{

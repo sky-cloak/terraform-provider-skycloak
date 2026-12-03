@@ -42,6 +42,9 @@ resource "skycloak_cluster_security" "production" {
     enabled   = true
     mode      = "blocklist"
     countries = ["KP", "RU"]
+
+    # Addresses that skip only the country check; every other check still applies.
+    geo_exception_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/48"]
   }
 
   bot_management = {
@@ -107,6 +110,10 @@ Required:
 - `countries` (List of String) ISO 3166-1 alpha-2 country codes.
 - `enabled` (Boolean) Whether geo-blocking is enabled.
 - `mode` (String) `allowlist` or `blocklist`.
+
+Optional:
+
+- `geo_exception_ips_or_cidrs` (List of String) IPv4 and IPv6 addresses and CIDRs that skip only the country check. Bypasses, the cluster deny list and path rules still apply to them first. At most 50 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/48` or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Removing the attribute clears the list.
 
 
 <a id="nestedatt--ip_access_control"></a>
