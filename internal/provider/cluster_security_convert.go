@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -121,7 +122,14 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 	}
 
 	if g := sec.GeoBlocking; g != nil {
-		m.GeoBlocking = &geoBlockingModel{Enabled: types.BoolValue(g.Enabled), Mode: types.StringValue(g.Mode), Countries: sliceToStringList(ctx, g.Countries, diags), GeoExceptionIPsOrCIDRs: sliceToStringList(ctx, g.ExceptionIPsOrCIDRs, diags)}
+		exceptions := sliceToStringList(ctx, g.ExceptionIPsOrCIDRs, diags)
+		// An empty list in the configuration stays an empty list rather than null.
+		if len(g.ExceptionIPsOrCIDRs) == 0 && m.GeoBlocking != nil &&
+			!m.GeoBlocking.GeoExceptionIPsOrCIDRs.IsNull() && !m.GeoBlocking.GeoExceptionIPsOrCIDRs.IsUnknown() &&
+			len(m.GeoBlocking.GeoExceptionIPsOrCIDRs.Elements()) == 0 {
+			exceptions = types.ListValueMust(types.StringType, []attr.Value{})
+		}
+		m.GeoBlocking = &geoBlockingModel{Enabled: types.BoolValue(g.Enabled), Mode: types.StringValue(g.Mode), Countries: sliceToStringList(ctx, g.Countries, diags), GeoExceptionIPsOrCIDRs: exceptions}
 	} else {
 		m.GeoBlocking = nil
 	}

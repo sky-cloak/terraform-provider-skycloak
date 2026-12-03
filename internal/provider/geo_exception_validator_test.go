@@ -3,12 +3,21 @@ package provider
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
+	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
 )
 
 func TestValidateGeoExceptionEntry(t *testing.T) {
@@ -92,5 +101,105 @@ func TestGeoExceptionListValidator(t *testing.T) {
 	r = runGeoExceptionValidator(t, list(append(full, "192.0.2.1")...))
 	if !r.Diagnostics.HasError() || !strings.Contains(r.Diagnostics[0].Detail(), "at most 50") {
 		t.Fatalf("51 entries: %v", r.Diagnostics)
+	}
+}
+
+func clusterSecurityTestState(t *testing.T, m clusterSecurityModel) tfsdk.State {
+	t.Helper()
+	var resp resource.SchemaResponse
+	NewClusterSecurityResource().Schema(context.Background(), resource.SchemaRequest{}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	s := resp.Schema
+	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(context.Background()), nil)}
+	if diags := state.Set(context.Background(), m); diags.HasError() {
+		t.Fatal(diags)
+	}
+	return state
+}
+
+func clusterSecurityTestModel(t *testing.T, state tfsdk.State) clusterSecurityModel {
+	t.Helper()
+	var m clusterSecurityModel
+	if diags := state.Get(context.Background(), &m); diags.HasError() {
+		t.Fatal(diags)
+	}
+	return m
+}
+
+// TestClusterSecurityGeoExceptionRoundTrip runs set, read, empty list and
+// clear (by removal) through the resource and its schema.
+func TestClusterSecurityGeoExceptionRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	const cid = "11111111-1111-4111-8111-111111111111"
+	stored := "{}"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			raw, _ := io.ReadAll(r.Body)
+			stored = string(raw)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, stored)
+	}))
+	defer srv.Close()
+	r := &clusterSecurityResource{client: skycloak.New(srv.URL, "", "")}
+
+	model := func(exceptions types.List) clusterSecurityModel {
+		return clusterSecurityModel{
+			ID: types.StringUnknown(), ClusterID: types.StringValue(cid),
+			GeoBlocking: &geoBlockingModel{
+				Enabled: types.BoolValue(true), Mode: types.StringValue("allowlist"),
+				Countries:              types.ListValueMust(types.StringType, []attr.Value{types.StringValue("US")}),
+				GeoExceptionIPsOrCIDRs: exceptions,
+			},
+		}
+	}
+	list := func(v ...string) types.List {
+		elems := make([]attr.Value, len(v))
+		for i, s := range v {
+			elems[i] = types.StringValue(s)
+		}
+		return types.ListValueMust(types.StringType, elems)
+	}
+
+	create := resource.CreateResponse{State: clusterSecurityTestState(t, clusterSecurityModel{})}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan(clusterSecurityTestState(t, model(list("192.0.2.1", "2001:db8::/48"))))}, &create)
+	if create.Diagnostics.HasError() {
+		t.Fatal(create.Diagnostics)
+	}
+	if got := clusterSecurityTestModel(t, create.State).GeoBlocking.GeoExceptionIPsOrCIDRs; !got.Equal(list("192.0.2.1", "2001:db8::/48")) {
+		t.Fatalf("create = %v", got)
+	}
+
+	read := resource.ReadResponse{State: create.State}
+	r.Read(ctx, resource.ReadRequest{State: create.State}, &read)
+	if read.Diagnostics.HasError() {
+		t.Fatal(read.Diagnostics)
+	}
+	if got := clusterSecurityTestModel(t, read.State).GeoBlocking.GeoExceptionIPsOrCIDRs; !got.Equal(list("192.0.2.1", "2001:db8::/48")) {
+		t.Fatalf("read = %v", got)
+	}
+
+	for name, tc := range map[string]struct{ plan, want types.List }{
+		"empty list":         {list(), list()},
+		"cleared by removal": {types.ListNull(types.StringType), types.ListNull(types.StringType)},
+	} {
+		upd := resource.UpdateResponse{State: read.State}
+		r.Update(ctx, resource.UpdateRequest{Plan: tfsdk.Plan(clusterSecurityTestState(t, model(tc.plan))), State: read.State}, &upd)
+		if upd.Diagnostics.HasError() {
+			t.Fatalf("%s: %v", name, upd.Diagnostics)
+		}
+		if got := clusterSecurityTestModel(t, upd.State).GeoBlocking.GeoExceptionIPsOrCIDRs; !got.Equal(tc.want) {
+			t.Fatalf("%s: update = %v, want %v", name, got, tc.want)
+		}
+		rd := resource.ReadResponse{State: upd.State}
+		r.Read(ctx, resource.ReadRequest{State: upd.State}, &rd)
+		if rd.Diagnostics.HasError() {
+			t.Fatalf("%s: %v", name, rd.Diagnostics)
+		}
+		if got := clusterSecurityTestModel(t, rd.State).GeoBlocking.GeoExceptionIPsOrCIDRs; !got.Equal(tc.want) {
+			t.Fatalf("%s: read = %v, want %v", name, got, tc.want)
+		}
 	}
 }
