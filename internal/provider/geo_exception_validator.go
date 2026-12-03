@@ -74,7 +74,7 @@ func (v geoExceptionListValidator) MarkdownDescription(ctx context.Context) stri
 	return v.Description(ctx)
 }
 
-func (geoExceptionListValidator) ValidateList(ctx context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+func (geoExceptionListValidator) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}

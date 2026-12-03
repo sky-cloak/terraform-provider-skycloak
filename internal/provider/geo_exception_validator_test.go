@@ -82,14 +82,14 @@ func TestGeoExceptionListValidator(t *testing.T) {
 		t.Fatalf("want 2 errors, got %d: %v", got, r.Diagnostics)
 	}
 
-	var max []string
+	var full []string
 	for i := 0; i < geoExceptionMaxEntries; i++ {
-		max = append(max, fmt.Sprintf("198.51.100.%d", i))
+		full = append(full, fmt.Sprintf("198.51.100.%d", i))
 	}
-	if r := runGeoExceptionValidator(t, list(max...)); r.Diagnostics.HasError() {
+	if r := runGeoExceptionValidator(t, list(full...)); r.Diagnostics.HasError() {
 		t.Fatalf("50 entries: %v", r.Diagnostics)
 	}
-	r = runGeoExceptionValidator(t, list(append(max, "192.0.2.1")...))
+	r = runGeoExceptionValidator(t, list(append(full, "192.0.2.1")...))
 	if !r.Diagnostics.HasError() || !strings.Contains(r.Diagnostics[0].Detail(), "at most 50") {
 		t.Fatalf("51 entries: %v", r.Diagnostics)
 	}
