@@ -18,7 +18,7 @@ jobs:
   # Fails loudly off main, so a run from another branch never looks like a quiet
   # success.
   guard:
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     steps:
       - name: Require main
         env:
@@ -35,7 +35,7 @@ jobs:
     # first run, because GitHub creates a missing environment with no protection
     # and the owner approval would silently not apply.
     environment: release-v1
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     env:
       VERSION: v1.0.0
     steps:

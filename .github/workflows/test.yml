@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release-scripts:
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     steps:
       - uses: actions/checkout@v5
       - name: Test the release scripts
@@ -28,7 +28,7 @@ jobs:
       - name: Shellcheck the release scripts
         run: shellcheck scripts/release/*.sh
   build:
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -52,7 +52,7 @@ jobs:
         run: go build ./...
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -62,7 +62,7 @@ jobs:
         run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2 run ./...
 
   generate:
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -74,7 +74,7 @@ jobs:
           git diff --exit-code internal/apiclient internal/skycloak/version.gen.go
 
   docs:
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -93,7 +93,7 @@ jobs:
   # test_run=. to run the full suite (creates real clusters).
   acceptance:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: skycloak
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
