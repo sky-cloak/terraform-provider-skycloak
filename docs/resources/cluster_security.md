@@ -29,6 +29,14 @@ resource "skycloak_cluster_security" "production" {
     enabled    = true
     global_rpm = 60000
     per_ip_rpm = 600
+
+    endpoint_limits = [
+      {
+        path  = "/realms/acme/login-actions/authenticate"
+        rpm   = 120
+        scope = "per_ip"
+      },
+    ]
   }
 
   waf = {
@@ -139,9 +147,9 @@ Required:
 
 Optional:
 
-- `endpoint_limits` (Attributes List) Per-path request limits. (see [below for nested schema](#nestedatt--rate_limiting--endpoint_limits))
+- `endpoint_limits` (Attributes List) Per-path request limits. A path is matched exactly, ignoring the query string. (see [below for nested schema](#nestedatt--rate_limiting--endpoint_limits))
 - `global_rpm` (Number) Global requests-per-minute ceiling.
-- `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling.
+- `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.
 
 <a id="nestedatt--rate_limiting--endpoint_limits"></a>
 ### Nested Schema for `rate_limiting.endpoint_limits`
@@ -150,6 +158,10 @@ Required:
 
 - `path` (String) URL path.
 - `rpm` (Number) Max requests per minute.
+
+Optional:
+
+- `scope` (String) How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.
 
 
 
