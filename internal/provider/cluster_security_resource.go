@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -37,8 +40,9 @@ type ipPathRuleModel struct {
 }
 
 type endpointLimitModel struct {
-	Path types.String `tfsdk:"path"`
-	RPM  types.Int64  `tfsdk:"rpm"`
+	Path  types.String `tfsdk:"path"`
+	RPM   types.Int64  `tfsdk:"rpm"`
+	Scope types.String `tfsdk:"scope"`
 }
 
 type rateLimitingModel struct {
@@ -144,14 +148,25 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 				Attributes: map[string]schema.Attribute{
 					"enabled":    schema.BoolAttribute{Required: true, MarkdownDescription: "Whether rate limiting is enabled."},
 					"global_rpm": schema.Int64Attribute{Optional: true, MarkdownDescription: "Global requests-per-minute ceiling."},
-					"per_ip_rpm": schema.Int64Attribute{Optional: true, MarkdownDescription: "Per-source-IP requests-per-minute ceiling."},
+					"per_ip_rpm": schema.Int64Attribute{
+						Optional:            true,
+						MarkdownDescription: "Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.",
+						Validators:          []validator.Int64{int64validator.Any(int64validator.OneOf(0), int64validator.AtLeast(60))},
+					},
 					"endpoint_limits": schema.ListNestedAttribute{
 						Optional:            true,
-						MarkdownDescription: "Per-path request limits.",
+						MarkdownDescription: "Per-path request limits. A path is matched exactly, ignoring the query string.",
 						NestedObject: schema.NestedAttributeObject{
 							Attributes: map[string]schema.Attribute{
 								"path": schema.StringAttribute{Required: true, MarkdownDescription: "URL path."},
 								"rpm":  schema.Int64Attribute{Required: true, MarkdownDescription: "Max requests per minute."},
+								"scope": schema.StringAttribute{
+									Optional:            true,
+									Computed:            true,
+									Default:             stringdefault.StaticString("per_ip"),
+									MarkdownDescription: "How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.",
+									Validators:          []validator.String{stringvalidator.OneOf("per_ip", "shared")},
+								},
 							},
 						},
 					},

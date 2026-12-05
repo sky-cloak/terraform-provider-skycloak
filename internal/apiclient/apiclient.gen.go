@@ -168,6 +168,12 @@ const (
 	DomainVerificationStatusVerified   DomainVerificationStatus = "verified"
 )
 
+// Defines values for EndpointRateLimitScope.
+const (
+	PerIp  EndpointRateLimitScope = "per_ip"
+	Shared EndpointRateLimitScope = "shared"
+)
+
 // Defines values for EventCategory.
 const (
 	EventCategoryAdmin EventCategory = "admin"
@@ -1971,7 +1977,13 @@ type EndpointRateLimit struct {
 
 	// Rpm Maximum requests per minute for this path.
 	Rpm int `json:"rpm"`
+
+	// Scope How an endpoint limit counts requests.
+	Scope *EndpointRateLimitScope `json:"scope,omitempty"`
 }
+
+// EndpointRateLimitScope How an endpoint limit counts requests.
+type EndpointRateLimitScope string
 
 // EndpointStat Performance summary for a single authentication endpoint.
 type EndpointStat struct {
@@ -2792,7 +2804,7 @@ type RateLimitingConfig struct {
 	// GlobalRpm Global requests-per-minute ceiling across all clients.
 	GlobalRpm *int `json:"global_rpm,omitempty"`
 
-	// PerIpRpm Per-source-IP requests-per-minute ceiling.
+	// PerIpRpm Per-source-IP requests-per-minute ceiling. Must be 0 (disabled) or at least 60.
 	PerIpRpm *int `json:"per_ip_rpm,omitempty"`
 }
 

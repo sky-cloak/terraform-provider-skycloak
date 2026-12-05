@@ -14,6 +14,14 @@ resource "skycloak_cluster_security" "production" {
     enabled    = true
     global_rpm = 60000
     per_ip_rpm = 600
+
+    endpoint_limits = [
+      {
+        path  = "/realms/acme/login-actions/authenticate"
+        rpm   = 120
+        scope = "per_ip"
+      },
+    ]
   }
 
   waf = {

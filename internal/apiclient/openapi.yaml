@@ -25633,6 +25633,16 @@ components:
           type: integer
           minimum: 1
           description: Maximum requests per minute for this path.
+        scope:
+          $ref: '#/components/schemas/EndpointRateLimitScope'
+          default: per_ip
+          description: Whether the limit counts per client IP or across all clients. Defaults to `per_ip` when omitted. The path is matched exactly, ignoring the query string.
+    EndpointRateLimitScope:
+      type: string
+      enum:
+        - per_ip
+        - shared
+      description: How an endpoint limit counts requests.
     EndpointStat:
       type: object
       required:
@@ -27345,8 +27355,8 @@ components:
           description: Global requests-per-minute ceiling across all clients.
         per_ip_rpm:
           type: integer
-          minimum: 1
-          description: Per-source-IP requests-per-minute ceiling.
+          minimum: 0
+          description: Per-source-IP requests-per-minute ceiling. Must be 0 (disabled) or at least 60.
         endpoint_limits:
           type: array
           items:

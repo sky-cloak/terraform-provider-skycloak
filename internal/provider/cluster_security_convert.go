@@ -26,9 +26,13 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 	}
 
 	if rl := m.RateLimiting; rl != nil {
-		out := &skycloak.RateLimiting{Enabled: rl.Enabled.ValueBool(), GlobalRPM: rl.GlobalRPM.ValueInt64(), PerIPRPM: rl.PerIPRPM.ValueInt64()}
+		out := &skycloak.RateLimiting{Enabled: rl.Enabled.ValueBool(), GlobalRPM: rl.GlobalRPM.ValueInt64()}
+		if !rl.PerIPRPM.IsNull() && !rl.PerIPRPM.IsUnknown() {
+			p := rl.PerIPRPM.ValueInt64()
+			out.PerIPRPM = &p
+		}
 		for _, e := range rl.EndpointLimits {
-			out.EndpointLimits = append(out.EndpointLimits, skycloak.EndpointLimit{Path: e.Path.ValueString(), RPM: e.RPM.ValueInt64()})
+			out.EndpointLimits = append(out.EndpointLimits, skycloak.EndpointLimit{Path: e.Path.ValueString(), RPM: e.RPM.ValueInt64(), Scope: e.Scope.ValueString()})
 		}
 		sec.RateLimiting = out
 	}
@@ -88,10 +92,11 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		}
 	}
 
+	prior := m.RateLimiting
 	if rl := sec.RateLimiting; rl != nil {
-		out := &rateLimitingModel{Enabled: types.BoolValue(rl.Enabled), GlobalRPM: optionalInt64(rl.GlobalRPM), PerIPRPM: optionalInt64(rl.PerIPRPM)}
+		out := &rateLimitingModel{Enabled: types.BoolValue(rl.Enabled), GlobalRPM: optionalInt64(rl.GlobalRPM), PerIPRPM: perIPRPMToModel(rl.PerIPRPM, prior)}
 		for _, e := range rl.EndpointLimits {
-			out.EndpointLimits = append(out.EndpointLimits, endpointLimitModel{Path: types.StringValue(e.Path), RPM: types.Int64Value(e.RPM)})
+			out.EndpointLimits = append(out.EndpointLimits, endpointLimitModel{Path: types.StringValue(e.Path), RPM: types.Int64Value(e.RPM), Scope: types.StringValue(e.Scope)})
 		}
 		m.RateLimiting = out
 	} else {
@@ -160,4 +165,17 @@ func optionalInt64(v int64) types.Int64 {
 		return types.Int64Null()
 	}
 	return types.Int64Value(v)
+}
+
+// perIPRPMToModel maps the per-IP ceiling read from the API. The API leaves
+// the field out when the limit is disabled, so a 0 set in the configuration
+// is kept as 0 instead of becoming null.
+func perIPRPMToModel(v *int64, prior *rateLimitingModel) types.Int64 {
+	if v != nil && *v != 0 {
+		return types.Int64Value(*v)
+	}
+	if prior != nil && !prior.PerIPRPM.IsNull() && !prior.PerIPRPM.IsUnknown() && prior.PerIPRPM.ValueInt64() == 0 {
+		return types.Int64Value(0)
+	}
+	return types.Int64Null()
 }
