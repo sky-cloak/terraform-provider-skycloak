@@ -62,3 +62,23 @@ func TestApplySecurityKeepsZeroPerIPWithoutDiff(t *testing.T) {
 		t.Fatalf("got %v", m.RateLimiting.PerIPRPM)
 	}
 }
+
+func TestApplySecurityExplicitZeroPerIPWithNullPrior(t *testing.T) {
+	var diags diag.Diagnostics
+	zero := int64(0)
+	sec := &skycloak.ClusterSecurity{RateLimiting: &skycloak.RateLimiting{Enabled: true, PerIPRPM: &zero}}
+
+	// An imported resource has no prior value: an explicit 0 stays null.
+	m := &clusterSecurityModel{ClusterID: types.StringValue("c1")}
+	applySecurityToModel(context.Background(), sec, m, &diags)
+	if !m.RateLimiting.PerIPRPM.IsNull() {
+		t.Fatalf("explicit 0 with a null prior must stay null, got %v", m.RateLimiting.PerIPRPM)
+	}
+
+	// A prior null per_ip_rpm inside a configured block behaves the same.
+	m = &clusterSecurityModel{ClusterID: types.StringValue("c1"), RateLimiting: &rateLimitingModel{Enabled: types.BoolValue(true), PerIPRPM: types.Int64Null()}}
+	applySecurityToModel(context.Background(), sec, m, &diags)
+	if !m.RateLimiting.PerIPRPM.IsNull() {
+		t.Fatalf("got %v", m.RateLimiting.PerIPRPM)
+	}
+}
