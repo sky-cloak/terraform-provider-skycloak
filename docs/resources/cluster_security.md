@@ -29,6 +29,14 @@ resource "skycloak_cluster_security" "production" {
     enabled    = true
     global_rpm = 60000
     per_ip_rpm = 600
+
+    endpoint_limits = [
+      {
+        path  = "/realms/acme/login-actions/authenticate"
+        rpm   = 120
+        scope = "per_ip"
+      },
+    ]
   }
 
   waf = {
@@ -42,6 +50,9 @@ resource "skycloak_cluster_security" "production" {
     enabled   = true
     mode      = "blocklist"
     countries = ["KP", "RU"]
+
+    # Addresses that skip only the country check; every other check still applies.
+    geo_exception_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/48"]
   }
 
   bot_management = {
@@ -108,6 +119,10 @@ Required:
 - `enabled` (Boolean) Whether geo-blocking is enabled.
 - `mode` (String) `allowlist` or `blocklist`.
 
+Optional:
+
+- `geo_exception_ips_or_cidrs` (List of String) IPv4 and IPv6 addresses and CIDRs that skip only the country check. Bypasses, the cluster deny list and path rules still apply to them first. At most 50 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/48` or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Removing the attribute clears the list.
+
 
 <a id="nestedatt--ip_access_control"></a>
 ### Nested Schema for `ip_access_control`
@@ -132,9 +147,9 @@ Required:
 
 Optional:
 
-- `endpoint_limits` (Attributes List) Per-path request limits. (see [below for nested schema](#nestedatt--rate_limiting--endpoint_limits))
+- `endpoint_limits` (Attributes List) Per-path request limits. A path is matched exactly, ignoring the query string. (see [below for nested schema](#nestedatt--rate_limiting--endpoint_limits))
 - `global_rpm` (Number) Global requests-per-minute ceiling.
-- `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling.
+- `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.
 
 <a id="nestedatt--rate_limiting--endpoint_limits"></a>
 ### Nested Schema for `rate_limiting.endpoint_limits`
@@ -143,6 +158,10 @@ Required:
 
 - `path` (String) URL path.
 - `rpm` (Number) Max requests per minute.
+
+Optional:
+
+- `scope` (String) How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.
 
 
 

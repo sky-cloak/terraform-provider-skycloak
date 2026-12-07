@@ -40,15 +40,18 @@ type IPAccessControl struct {
 
 // EndpointLimit caps requests-per-minute on a path.
 type EndpointLimit struct {
-	Path string
-	RPM  int64
+	Path  string
+	RPM   int64
+	Scope string
 }
 
 // RateLimiting configures request-rate ceilings.
 type RateLimiting struct {
-	Enabled        bool
-	GlobalRPM      int64
-	PerIPRPM       int64
+	Enabled   bool
+	GlobalRPM int64
+	// PerIPRPM is nil when unset. A pointer to 0 means the per-IP limit is
+	// disabled explicitly.
+	PerIPRPM       *int64
 	EndpointLimits []EndpointLimit
 }
 
@@ -90,6 +93,8 @@ type GeoBlocking struct {
 	Enabled   bool
 	Mode      string
 	Countries []string
+	// ExceptionIPsOrCIDRs skip only the country check.
+	ExceptionIPsOrCIDRs []string
 }
 
 // BotManagement configures bot detection and challenges.
@@ -128,10 +133,14 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 		out.IPAccessControl = ipc
 	}
 	if c.RateLimiting != nil {
-		rl := &RateLimiting{Enabled: c.RateLimiting.Enabled, GlobalRPM: derefIntStar(c.RateLimiting.GlobalRpm), PerIPRPM: derefIntStar(c.RateLimiting.PerIpRpm)}
+		rl := &RateLimiting{Enabled: c.RateLimiting.Enabled, GlobalRPM: derefIntStar(c.RateLimiting.GlobalRpm)}
+		if c.RateLimiting.PerIpRpm != nil {
+			p := int64(*c.RateLimiting.PerIpRpm)
+			rl.PerIPRPM = &p
+		}
 		if c.RateLimiting.EndpointLimits != nil {
 			for _, e := range *c.RateLimiting.EndpointLimits {
-				rl.EndpointLimits = append(rl.EndpointLimits, EndpointLimit{Path: e.Path, RPM: int64(e.Rpm)})
+				rl.EndpointLimits = append(rl.EndpointLimits, EndpointLimit{Path: e.Path, RPM: int64(e.Rpm), Scope: endpointScopeFromAPI(e.Scope)})
 			}
 		}
 		out.RateLimiting = rl
@@ -157,7 +166,7 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 		out.WAF = w
 	}
 	if c.GeoBlocking != nil {
-		out.GeoBlocking = &GeoBlocking{Enabled: c.GeoBlocking.Enabled, Mode: string(c.GeoBlocking.Mode), Countries: c.GeoBlocking.Countries}
+		out.GeoBlocking = &GeoBlocking{Enabled: c.GeoBlocking.Enabled, Mode: string(c.GeoBlocking.Mode), Countries: c.GeoBlocking.Countries, ExceptionIPsOrCIDRs: derefSlice(c.GeoBlocking.GeoExceptionIpsOrCidrs)}
 	}
 	if c.BotManagement != nil {
 		out.BotManagement = &BotManagement{
@@ -197,14 +206,19 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 			g := int(s.RateLimiting.GlobalRPM)
 			rl.GlobalRpm = &g
 		}
-		if s.RateLimiting.PerIPRPM > 0 {
-			p := int(s.RateLimiting.PerIPRPM)
+		if s.RateLimiting.PerIPRPM != nil {
+			p := int(*s.RateLimiting.PerIPRPM)
 			rl.PerIpRpm = &p
 		}
 		if len(s.RateLimiting.EndpointLimits) > 0 {
 			lims := make([]apiclient.EndpointRateLimit, 0, len(s.RateLimiting.EndpointLimits))
 			for _, e := range s.RateLimiting.EndpointLimits {
-				lims = append(lims, apiclient.EndpointRateLimit{Path: e.Path, Rpm: int(e.RPM)})
+				lim := apiclient.EndpointRateLimit{Path: e.Path, Rpm: int(e.RPM)}
+				if e.Scope != "" {
+					scope := apiclient.EndpointRateLimitScope(e.Scope)
+					lim.Scope = &scope
+				}
+				lims = append(lims, lim)
 			}
 			rl.EndpointLimits = &lims
 		}
@@ -243,7 +257,8 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 		c.Waf = w
 	}
 	if s.GeoBlocking != nil {
-		c.GeoBlocking = &apiclient.GeoBlockingConfig{Enabled: s.GeoBlocking.Enabled, Mode: apiclient.GeoBlockingMode(s.GeoBlocking.Mode), Countries: s.GeoBlocking.Countries}
+		exceptions := append([]string{}, s.GeoBlocking.ExceptionIPsOrCIDRs...)
+		c.GeoBlocking = &apiclient.GeoBlockingConfig{Enabled: s.GeoBlocking.Enabled, Mode: apiclient.GeoBlockingMode(s.GeoBlocking.Mode), Countries: s.GeoBlocking.Countries, GeoExceptionIpsOrCidrs: &exceptions}
 	}
 	if s.BotManagement != nil {
 		b := &apiclient.BotManagementConfig{Enabled: s.BotManagement.Enabled, Mode: apiclient.SecurityMode(s.BotManagement.Mode), ChallengeMode: apiclient.BotChallengeMode(s.BotManagement.ChallengeMode)}
@@ -307,4 +322,13 @@ func (c *Client) UpdateClusterSecurity(ctx context.Context, clusterID string, se
 		return nil, statusError(resp.HTTPResponse, resp.Body)
 	}
 	return securityFromAPI(resp.JSON200), nil
+}
+
+// endpointScopeFromAPI reads an endpoint limit scope; a limit stored without
+// one counts per client IP.
+func endpointScopeFromAPI(s *apiclient.EndpointRateLimitScope) string {
+	if s == nil || *s == "" {
+		return string(apiclient.PerIp)
+	}
+	return string(*s)
 }
