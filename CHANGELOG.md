@@ -7,6 +7,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `skycloak_project_app` resource and data source for the Platform API. An app belongs to a project; `client_type` and `project_id` replace the app, everything else changes in place. A confidential app's `client_secret` is sensitive and kept in the state from create, and the data source never returns it. `terraform import` takes `project_id/app_id`.
 - `skycloak_cluster_security`: endpoint limits have a new optional `scope` attribute, `per_ip` (default) or `shared`, choosing whether a limit counts each client IP separately or all clients together.
 - `skycloak_cluster_security`: new optional `geo_blocking.geo_exception_ips_or_cidrs` list of IPv4 and IPv6 addresses and CIDRs, up to 50, that skip only the country check; bypasses, the cluster deny list and path rules still apply to them first. Entries that are invalid, IPv4-mapped IPv6 (such as `::ffff:192.0.2.1`), IPv4 CIDRs wider than `/16` or IPv6 CIDRs wider than `/48`, and lists of more than 50 entries fail at plan time. Removing the attribute clears the list.
 - `skycloak_project` resource and data source for the Platform API. A project is created in the workspace the Platform API key belongs to; `display_name` and `environment` change in place, `region` replaces the project, and `name`, `address`, `issuer` and `state` are computed. `deletion_protection` is `true` by default and destroying the project fails with an error until it is set to `false` and applied. `terraform import` takes the project ID.
