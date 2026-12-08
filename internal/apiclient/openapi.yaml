@@ -26434,6 +26434,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/IPPathRule'
+        deny_ips_or_cidrs:
+          type: array
+          items:
+            type: string
+          maxItems: 1000
+          description: 'IPv4 and IPv6 addresses and CIDRs blocked on every path, before path rules and the geo-blocking check. At most 1000 entries. IPv4 CIDRs must be /8 or narrower and IPv6 CIDRs /32 or narrower, so `0.0.0.0/0` and `::/0` are rejected. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. The list is enforced only while `enabled` is true. Omit the field to keep the current list; send an empty list to clear it. Send the full list in one call.'
     IPPathRule:
       type: object
       required:
