@@ -293,7 +293,7 @@ func TestClusterSecurityIPAccessEnabledAndDenyList(t *testing.T) {
 
 func TestClusterSecurityReadsIPAccessEnabledAndDenyList(t *testing.T) {
 	const cuid = "11111111-1111-4111-8111-111111111111"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`)
 	}))
 	defer srv.Close()
