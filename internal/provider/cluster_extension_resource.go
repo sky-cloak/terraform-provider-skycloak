@@ -4,13 +4,17 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
@@ -20,6 +24,16 @@ var (
 	_ resource.Resource                = (*clusterExtensionResource)(nil)
 	_ resource.ResourceWithConfigure   = (*clusterExtensionResource)(nil)
 	_ resource.ResourceWithImportState = (*clusterExtensionResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*clusterExtensionResource)(nil)
+)
+
+// clusterExtensionTimeout bounds the waits for an install, an upgrade or an
+// uninstall to finish. It is a variable so tests can shorten it.
+var clusterExtensionTimeout = 30 * time.Minute
+
+const (
+	clusterExtensionWaitNone   = "none"
+	clusterExtensionWaitActive = "active"
 )
 
 type clusterExtensionResource struct {
@@ -34,6 +48,8 @@ type clusterExtensionModel struct {
 	ClusterID        types.String `tfsdk:"cluster_id"`
 	ExtensionID      types.String `tfsdk:"extension_id"`
 	Parameters       types.Map    `tfsdk:"parameters"`
+	Version          types.String `tfsdk:"version"`
+	WaitFor          types.String `tfsdk:"wait_for"`
 	ExtensionName    types.String `tfsdk:"extension_name"`
 	Source           types.String `tfsdk:"source"`
 	InstalledVersion types.String `tfsdk:"installed_version"`
@@ -49,13 +65,16 @@ func (r *clusterExtensionResource) Metadata(_ context.Context, req resource.Meta
 
 func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	requiresReplace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
+	useState := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Installs a marketplace extension on a cluster. Installation is asynchronous; the `status` reflects provisioning progress. Changing `extension_id` or `parameters` reinstalls the extension.",
+		MarkdownDescription: "Installs a platform or custom extension on a cluster. Installation is asynchronous; the `status` reflects provisioning progress, and `wait_for` makes the apply wait for it. Changing `extension_id` or `parameters` reinstalls the extension: it is uninstalled and installed again, so use `wait_for = \"active\"` to start the reinstall only after the removal finishes. With `none`, the reinstall can be refused while the old install is still `removing`. Changing `version` upgrades it in place. " +
+			"A create that fails, or installs a version other than `version`, leaves the extension in state marked as tainted, so the next apply uninstalls and reinstalls it. " +
+			"A failed upgrade does not taint it: the previous `version` stays in state, with the status the API reported, and the next plan retries the upgrade.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Composite ID `cluster_id/extension_id`.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				PlanModifiers:       useState,
 			},
 			"cluster_id":   schema.StringAttribute{Required: true, MarkdownDescription: "Cluster ID. Immutable.", PlanModifiers: requiresReplace},
 			"extension_id": schema.StringAttribute{Required: true, MarkdownDescription: "Catalog extension ID (see the `skycloak_extensions` data source). Immutable.", PlanModifiers: requiresReplace},
@@ -66,12 +85,31 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				MarkdownDescription: "Parameter values keyed by parameter `key`. Write-only (sensitive values are never read back). Changing this reinstalls the extension.",
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
 			},
-			"extension_name":    schema.StringAttribute{Computed: true, MarkdownDescription: "Extension display name."},
-			"source":            schema.StringAttribute{Computed: true, MarkdownDescription: "Extension source (`marketplace`, `custom`)."},
+			"version": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "The version the extension should run. Changing it upgrades the installed extension in place; removing it never changes the installed version. " +
+					"The Skycloak API installs and upgrades an extension only to its latest available version (`available_version`), so any other version is refused at plan time. " +
+					"An upgrade is refused at apply when the extension is not `active`, is pinned by Skycloak support, or is already on the latest version, and the previous `version` stays in state. " +
+					"A custom extension's `available_version` becomes the version you publish last. For platform extensions, `installed_version` and `available_version` can be `unknown`, so `version` is meant for custom extensions. " +
+					"Changed `parameters` reinstall the extension, and the reinstall is refused at plan time when `version` is not the latest available version. When `parameters` are not known until apply, the version is checked only after the install. A changed `cluster_id` or `extension_id` is a different install, so it is checked only after the install, as on create. " +
+					"On create with `wait_for = \"active\"`, the apply fails if the installed version is not this one. With `wait_for = \"none\"` the installed version is not known yet, so the apply fails only if the API reports a different `available_version`. " +
+					"A create that fails this check leaves the extension in state marked as tainted, so the next apply reinstalls it. It is not read back from the API, so it is empty after an import.",
+			},
+			"wait_for": schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  stringdefault.StaticString(clusterExtensionWaitNone),
+				MarkdownDescription: "What the apply waits for. With `none` (the default), the apply ends as soon as Skycloak accepts the install, upgrade or removal, so `status` can still be `installing`. " +
+					"With `active`, the apply waits until the extension is `active`, and after an upgrade until it runs the new `version`. On destroy, it waits until the extension is removed. " +
+					"The wait ends with an error when the status is `failed`, or after 30 minutes. If a create fails, the extension stays in state marked as tainted, and the next apply reinstalls it. If an upgrade fails, the previous `version` stays in state, and the next plan tries the upgrade again. Changing only `wait_for` does not change anything on the cluster.",
+				Validators: []validator.String{stringvalidator.OneOf(clusterExtensionWaitNone, clusterExtensionWaitActive)},
+			},
+			"extension_name":    schema.StringAttribute{Computed: true, MarkdownDescription: "Extension display name.", PlanModifiers: useState},
+			"source":            schema.StringAttribute{Computed: true, MarkdownDescription: "Extension source (`marketplace`, `custom`).", PlanModifiers: useState},
 			"installed_version": schema.StringAttribute{Computed: true, MarkdownDescription: "Version currently running on the cluster."},
-			"available_version": schema.StringAttribute{Computed: true, MarkdownDescription: "Latest available version."},
-			"status":            schema.StringAttribute{Computed: true, MarkdownDescription: "Installation status."},
-			"upgrade_available": schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether a newer version is available."},
+			"available_version": schema.StringAttribute{Computed: true, MarkdownDescription: "Latest available version, the one an upgrade installs."},
+			"status":            schema.StringAttribute{Computed: true, MarkdownDescription: "Installation status (`installing`, `active`, `failed`, `removing`)."},
+			"upgrade_available": schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether an upgrade would install a different version. Always `false` unless the status is `active`."},
 			"installed_at":      schema.StringAttribute{Computed: true, MarkdownDescription: "Install timestamp (RFC 3339)."},
 		},
 	}
@@ -99,13 +137,51 @@ func (r *clusterExtensionResource) Create(ctx context.Context, req resource.Crea
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	ext, err := r.client.InstallExtension(ctx, plan.ClusterID.ValueString(), plan.ExtensionID.ValueString(), params)
+	clusterID, extensionID := plan.ClusterID.ValueString(), plan.ExtensionID.ValueString()
+	ext, err := r.client.InstallExtension(ctx, clusterID, extensionID, params)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to install extension", err.Error())
 		return
 	}
+
+	// The install exists from here on, so every outcome below is saved to
+	// state before an error is raised: a failed install must not be leaked.
+	var waitErr error
+	if plan.WaitFor.ValueString() == clusterExtensionWaitActive {
+		waitCtx, cancel := context.WithTimeout(ctx, clusterExtensionTimeout)
+		defer cancel()
+		// No version is passed: an install lands on the latest version, so
+		// waiting for a different one would only run into the timeout. The
+		// version is checked once the install is active.
+		waited, err := r.client.WaitForClusterExtension(waitCtx, clusterID, extensionID, "")
+		if waited != nil {
+			ext = waited
+		}
+		waitErr = err
+	}
 	applyClusterExtensionToModel(ext, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if waitErr != nil {
+		resp.Diagnostics.AddError("Extension did not become active",
+			waitErr.Error()+". The extension is saved in state and marked as tainted, so the next apply uninstalls and reinstalls it.")
+		return
+	}
+	if plan.Version.IsNull() || plan.Version.IsUnknown() {
+		return
+	}
+	// With a wait the install is active and reports the version it runs. Without
+	// one the installed version is not specified yet, so only the version the
+	// install lands on is compared.
+	want := plan.Version.ValueString()
+	got := ext.AvailableVersion
+	if plan.WaitFor.ValueString() == clusterExtensionWaitActive {
+		got = ext.InstalledVersion
+	}
+	if got != "" && got != want {
+		resp.Diagnostics.AddAttributeError(path.Root("version"), "Installed version does not match",
+			fmt.Sprintf("Skycloak installs version %q, not the configured version %q. The Skycloak API installs the latest available version. Set version to %q, or publish version %q first. The extension is saved in state and marked as tainted, so the next apply uninstalls and reinstalls it.",
+				got, want, got, want))
+	}
 }
 
 func (r *clusterExtensionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -124,23 +200,138 @@ func (r *clusterExtensionResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 	applyClusterExtensionToModel(ext, &state)
+	// State from a release without wait_for, and imports, have no value.
+	if state.WaitFor.IsNull() {
+		state.WaitFor = types.StringValue(clusterExtensionWaitNone)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update only runs for in-place attribute changes. All configurable attributes
-// are RequiresReplace, so this re-reads current state for safety.
-func (r *clusterExtensionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan clusterExtensionModel
+// ModifyPlan refuses a version change the API cannot make. The API upgrades an
+// installed extension to its latest available version and to nothing else, so
+// the check reads the install: a different version is refused here instead of
+// failing, or silently installing another version, at apply.
+func (r *clusterExtensionResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() || r.client == nil {
+		return
+	}
+	var plan, state clusterExtensionModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	ext, err := r.client.GetClusterExtension(ctx, plan.ClusterID.ValueString(), plan.ExtensionID.ValueString())
+	if plan.Version.IsNull() || plan.Version.IsUnknown() || plan.ClusterID.IsUnknown() || plan.ExtensionID.IsUnknown() {
+		return
+	}
+	// A new cluster or extension is a different install: the one in state says
+	// nothing about it, so the create-time check handles it.
+	if !plan.ClusterID.Equal(state.ClusterID) || !plan.ExtensionID.Equal(state.ExtensionID) {
+		return
+	}
+	// Changed parameters reinstall the extension, which lands on the latest
+	// available version whatever version is set, so the check always applies.
+	reinstall := !plan.Parameters.IsUnknown() && !state.Parameters.IsUnknown() && !plan.Parameters.Equal(state.Parameters)
+	want := plan.Version.ValueString()
+	if !reinstall && (plan.Version.Equal(state.Version) || want == state.InstalledVersion.ValueString()) {
+		return
+	}
+	ext, err := r.client.GetClusterExtension(ctx, state.ClusterID.ValueString(), state.ExtensionID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to read cluster extension", err.Error())
 		return
 	}
+	if ext.AvailableVersion == "" {
+		resp.Diagnostics.AddAttributeError(path.Root("version"), "Version cannot be upgraded to",
+			fmt.Sprintf("The Skycloak API reports no available version for this extension, so it cannot be upgraded to %q.", want))
+		return
+	}
+	if ext.AvailableVersion != want {
+		resp.Diagnostics.AddAttributeError(path.Root("version"), "Version cannot be upgraded to",
+			fmt.Sprintf("The Skycloak API installs and upgrades an extension only to its latest available version, %s. Set version to %s, or publish version %s first.",
+				ext.AvailableVersion, ext.AvailableVersion, want))
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("installed_version"), types.StringUnknown())...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("available_version"), types.StringUnknown())...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("upgrade_available"), types.BoolUnknown())...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), types.StringUnknown())...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("installed_at"), types.StringUnknown())...)
+}
+
+// Update upgrades the installed extension when version changed, and otherwise
+// re-reads it: every other attribute is either computed or RequiresReplace.
+func (r *clusterExtensionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state clusterExtensionModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	clusterID, extensionID := plan.ClusterID.ValueString(), plan.ExtensionID.ValueString()
+	wantVersion := ""
+	if !plan.Version.IsNull() && !plan.Version.IsUnknown() {
+		wantVersion = plan.Version.ValueString()
+	}
+
+	// The wait asks for a specific version only when this apply requested the
+	// upgrade; otherwise it waits for the install as it is.
+	waitVersion := ""
+	if wantVersion != "" && !plan.Version.Equal(state.Version) && wantVersion != state.InstalledVersion.ValueString() {
+		waitVersion = wantVersion
+		if _, err := r.client.UpgradeClusterExtension(ctx, clusterID, extensionID); err != nil {
+			if !skycloak.IsConflict(err) {
+				resp.Diagnostics.AddError("Unable to upgrade extension", err.Error())
+				return
+			}
+			// A 409 means upgrade_available is false. That is fine when the
+			// install already runs the version, and a refusal otherwise: the
+			// install is not active, or it cannot move to a newer version.
+			current, getErr := r.client.GetClusterExtension(ctx, clusterID, extensionID)
+			if getErr != nil {
+				resp.Diagnostics.AddError("Unable to read cluster extension", getErr.Error())
+				return
+			}
+			if current.InstalledVersion != wantVersion {
+				applyClusterExtensionToModel(current, &plan)
+				plan.Version = state.Version
+				resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+				resp.Diagnostics.AddError("Extension cannot be upgraded",
+					fmt.Sprintf("The Skycloak API refused the upgrade to version %q: the extension is %s at version %q. An upgrade needs an active extension that is not pinned by Skycloak support, and a newer published version. The previous version stays in state, so the next plan retries the upgrade.",
+						wantVersion, current.Status, current.InstalledVersion))
+				return
+			}
+		}
+	}
+
+	var ext *skycloak.ClusterExtension
+	var waitErr error
+	if plan.WaitFor.ValueString() == clusterExtensionWaitActive {
+		waitCtx, cancel := context.WithTimeout(ctx, clusterExtensionTimeout)
+		defer cancel()
+		ext, waitErr = r.client.WaitForClusterExtension(waitCtx, clusterID, extensionID, waitVersion)
+	} else {
+		var err error
+		ext, err = r.client.GetClusterExtension(ctx, clusterID, extensionID)
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to read cluster extension", err.Error())
+			return
+		}
+	}
+	if ext == nil {
+		resp.Diagnostics.AddError("Unable to read cluster extension", waitErr.Error())
+		return
+	}
 	applyClusterExtensionToModel(ext, &plan)
+	if waitErr != nil {
+		// Keep the previous version in state, so the next plan still shows the
+		// upgrade as pending instead of claiming it was made.
+		plan.Version = state.Version
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+		resp.Diagnostics.AddError("Extension did not become active",
+			waitErr.Error()+". The previous version stays in state, so the next plan retries the upgrade.")
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -150,8 +341,19 @@ func (r *clusterExtensionResource) Delete(ctx context.Context, req resource.Dele
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.UninstallExtension(ctx, state.ClusterID.ValueString(), state.ExtensionID.ValueString()); err != nil && !skycloak.IsNotFound(err) {
-		resp.Diagnostics.AddError("Unable to uninstall extension", err.Error())
+	clusterID, extensionID := state.ClusterID.ValueString(), state.ExtensionID.ValueString()
+	if err := r.client.UninstallExtension(ctx, clusterID, extensionID); err != nil {
+		if !skycloak.IsNotFound(err) {
+			resp.Diagnostics.AddError("Unable to uninstall extension", err.Error())
+		}
+		return
+	}
+	if state.WaitFor.ValueString() == clusterExtensionWaitActive {
+		waitCtx, cancel := context.WithTimeout(ctx, clusterExtensionTimeout)
+		defer cancel()
+		if err := r.client.WaitForClusterExtensionGone(waitCtx, clusterID, extensionID); err != nil {
+			resp.Diagnostics.AddError("Extension was not removed", err.Error())
+		}
 	}
 }
 
