@@ -216,8 +216,12 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig, stored 
 		}
 		ip := &apiclient.IPAccessControlConfig{PathRules: rules}
 		enabled := stored != nil && stored.Enabled != nil && *stored.Enabled
-		if desired.Enabled != nil {
+		switch {
+		case desired.Enabled != nil:
 			enabled = *desired.Enabled
+		case len(desired.PathRules) > 0:
+			// Path rules only take effect while the switch is on.
+			enabled = true
 		}
 		ip.Enabled = &enabled
 		if stored != nil {

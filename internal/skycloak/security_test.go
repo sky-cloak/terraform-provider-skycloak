@@ -236,6 +236,18 @@ func TestClusterSecurityIPAccessEnabledAndDenyList(t *testing.T) {
 			want:    []string{`"enabled":false`, `"deny_ips_or_cidrs":["2001:db8::/32"]`},
 		},
 		{
+			name:    "rules with an unset switch and stored off send on",
+			current: `{"ip_access_control":{"enabled":false,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`,
+			desired: &IPAccessControl{PathRules: []IPPathRule{{Path: "/admin", AllowedIPs: []string{"203.0.113.5"}}}},
+			want:    []string{`"enabled":true`, `"/admin"`, `"deny_ips_or_cidrs":["192.0.2.10"]`},
+		},
+		{
+			name:    "destroy body turns the switch off and keeps the deny list",
+			current: `{"ip_access_control":{"enabled":true,"path_rules":[{"path":"/admin"}],"deny_ips_or_cidrs":["198.51.100.0/24"]}}`,
+			desired: &IPAccessControl{Enabled: boolPtr(false)},
+			want:    []string{`"enabled":false`, `"path_rules":[]`, `"deny_ips_or_cidrs":["198.51.100.0/24"]`},
+		},
+		{
 			name:    "stored value absent is sent as off",
 			current: `{"ip_access_control":{"path_rules":[]}}`,
 			desired: &IPAccessControl{},

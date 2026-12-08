@@ -149,7 +149,7 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 			"ip_access_control_enabled": schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Whether IP access control is on. When it is off, the path rules and the cluster deny list are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules.",
+				MarkdownDescription: "Whether IP access control is on. When it is off, the path rules and the cluster deny list are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.",
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"rate_limiting": schema.SingleNestedAttribute{
@@ -333,8 +333,8 @@ func (r *clusterSecurityResource) Update(ctx context.Context, req resource.Updat
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete clears the managed sections (resets to an empty security config,
-// preserving CAPTCHA).
+// Delete turns IP access control off and leaves the other stored settings in
+// place, including the stored deny list and CAPTCHA.
 func (r *clusterSecurityResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state clusterSecurityModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -380,7 +380,16 @@ func (r *clusterSecurityResource) ModifyPlan(ctx context.Context, req resource.M
 	var rules types.List
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &enabled)...)
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("ip_access_control"), &rules)...)
-	if resp.Diagnostics.HasError() || !enabled.IsNull() || rules.IsNull() || rules.IsUnknown() || len(rules.Elements()) == 0 {
+	if resp.Diagnostics.HasError() || !enabled.IsNull() || rules.IsNull() {
+		return
+	}
+	if rules.IsUnknown() {
+		// Whether the rules turn the switch on is not known yet, so the
+		// planned value cannot be the stored one.
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolUnknown())...)
+		return
+	}
+	if len(rules.Elements()) == 0 {
 		return
 	}
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolValue(true))...)

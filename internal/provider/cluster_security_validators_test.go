@@ -170,3 +170,22 @@ func TestModifyPlanTurnsOnWithPathRules(t *testing.T) {
 		})
 	}
 }
+
+func TestModifyPlanUnknownRulesMarkSwitchUnknown(t *testing.T) {
+	ctx := context.Background()
+	_, probe := securityConfig(t, tftypes.NewValue(tftypes.Bool, nil), ruleList(t, 0))
+	listType := probe.Raw.Type().(tftypes.Object).AttributeTypes["ip_access_control"]
+	sr, cfg := securityConfig(t, tftypes.NewValue(tftypes.Bool, nil), tftypes.NewValue(listType, tftypes.UnknownValue))
+	plan := tfsdk.Plan{Schema: sr.Schema, Raw: cfg.Raw.Copy()}
+	// The stored value the plan carried over from state.
+	if diags := plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolValue(false)); diags != nil && diags.HasError() {
+		t.Fatal(diags)
+	}
+	resp := resource.ModifyPlanResponse{Plan: plan}
+	(&clusterSecurityResource{}).ModifyPlan(ctx, resource.ModifyPlanRequest{Config: cfg, Plan: plan}, &resp)
+	var got types.Bool
+	resp.Plan.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &got)
+	if !got.IsUnknown() {
+		t.Fatalf("switch must be unknown while the rules are unknown, got %v", got)
+	}
+}
