@@ -571,6 +571,22 @@ const (
 	N20260601Beta Versions = "2026-06-01.beta"
 )
 
+// Defines values for WAFExclusionTarget.
+const (
+	ARGS                WAFExclusionTarget = "ARGS"
+	ARGSGET             WAFExclusionTarget = "ARGS_GET"
+	ARGSPOST            WAFExclusionTarget = "ARGS_POST"
+	REQUESTCOOKIES      WAFExclusionTarget = "REQUEST_COOKIES"
+	REQUESTCOOKIESNAMES WAFExclusionTarget = "REQUEST_COOKIES_NAMES"
+	REQUESTHEADERS      WAFExclusionTarget = "REQUEST_HEADERS"
+)
+
+// Defines values for WAFPathMatchType.
+const (
+	Pattern WAFPathMatchType = "pattern"
+	Prefix  WAFPathMatchType = "prefix"
+)
+
 // Defines values for WAFPreset.
 const (
 	WAFPresetCustom     WAFPreset = "custom"
@@ -3948,23 +3964,56 @@ type WAFConfig struct {
 	Preset        WAFPreset `json:"preset"`
 }
 
+// WAFExclusionTarget The part of a request a per-target exclusion applies to.
+type WAFExclusionTarget string
+
 // WAFExclusions defines model for WAFExclusions.
 type WAFExclusions struct {
+	// PathMatchType How exclusion paths are matched against the request path.
+	PathMatchType *WAFPathMatchType `json:"path_match_type,omitempty"`
+
 	// Paths URL paths exempt from WAF inspection.
 	Paths *[]string           `json:"paths,omitempty"`
 	Rules *[]WAFRuleExclusion `json:"rules,omitempty"`
+
+	// Targets Exclusions that remove rule IDs from one named parameter, cookie or header only. Omit the field to keep the current list; send an empty list to clear it.
+	Targets *[]WAFTargetExclusion `json:"targets,omitempty"`
 }
+
+// WAFPathMatchType How exclusion paths are matched against the request path.
+type WAFPathMatchType string
 
 // WAFPreset defines model for WAFPreset.
 type WAFPreset string
 
 // WAFRuleExclusion defines model for WAFRuleExclusion.
 type WAFRuleExclusion struct {
+	// MatchType How exclusion paths are matched against the request path.
+	MatchType *WAFPathMatchType `json:"match_type,omitempty"`
+
 	// Paths Restrict this exclusion to specific URL paths. Applies globally when omitted.
 	Paths *[]string `json:"paths,omitempty"`
 
 	// RuleIds OWASP CRS rule identifiers to disable.
 	RuleIds []string `json:"rule_ids"`
+}
+
+// WAFTargetExclusion defines model for WAFTargetExclusion.
+type WAFTargetExclusion struct {
+	// MatchType How exclusion paths are matched against the request path.
+	MatchType *WAFPathMatchType `json:"match_type,omitempty"`
+
+	// Name Literal name of the parameter, cookie or header. It is not a pattern.
+	Name string `json:"name" validate:"omitnil,max=500"`
+
+	// Paths Restrict this exclusion to specific URL paths. Applies to every path when omitted.
+	Paths *[]string `json:"paths,omitempty"`
+
+	// RuleIds Single OWASP CRS rule identifiers (digits only, no ranges) to remove from the named target.
+	RuleIds []string `json:"rule_ids"`
+
+	// Target The part of a request a per-target exclusion applies to.
+	Target WAFExclusionTarget `json:"target"`
 }
 
 // WebhookAuthorizationHeader defines model for WebhookAuthorizationHeader.

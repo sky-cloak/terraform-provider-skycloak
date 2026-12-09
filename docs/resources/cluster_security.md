@@ -62,6 +62,20 @@ resource "skycloak_cluster_security" "production" {
     mode           = "block"
     preset         = "owasp_top_10"
     paranoia_level = 1
+
+    # In a pattern, * matches exactly one path segment.
+    exclusion_paths           = ["/realms/*/protocol/openid-connect/auth"]
+    exclusion_path_match_type = "pattern"
+
+    # Switch rules off for one named parameter only.
+    target_exclusions = [
+      {
+        rule_ids = ["931100", "931120"]
+        target   = "ARGS"
+        name     = "redirect_uri"
+        paths    = ["/realms/*/protocol/openid-connect/token"]
+      },
+    ]
   }
 
   geo_blocking = {
@@ -213,8 +227,10 @@ Required:
 Optional:
 
 - `categories` (Attributes) Active rule categories (required when `preset` is `custom`). (see [below for nested schema](#nestedatt--waf--categories))
+- `exclusion_path_match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
 - `exclusion_paths` (List of String) URL paths exempt from inspection.
 - `rule_exclusions` (Attributes List) CRS rules to disable. (see [below for nested schema](#nestedatt--waf--rule_exclusions))
+- `target_exclusions` (Attributes List) Remove CRS rules from one named parameter, cookie or header only, optionally on given paths. The list is managed in full: removing it clears the stored exclusions. (see [below for nested schema](#nestedatt--waf--target_exclusions))
 
 <a id="nestedatt--waf--categories"></a>
 ### Nested Schema for `waf.categories`
@@ -244,4 +260,20 @@ Required:
 
 Optional:
 
+- `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
 - `paths` (List of String) Restrict the exclusion to these paths.
+
+
+<a id="nestedatt--waf--target_exclusions"></a>
+### Nested Schema for `waf.target_exclusions`
+
+Required:
+
+- `name` (String) Literal name of the parameter, cookie or header. It is not a pattern.
+- `rule_ids` (List of String) Single OWASP CRS rule IDs (digits only, no ranges) to remove from the target.
+- `target` (String) The part of the request: `ARGS`, `ARGS_GET`, `ARGS_POST`, `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` or `REQUEST_HEADERS`.
+
+Optional:
+
+- `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
+- `paths` (List of String) Restrict the exclusion to these paths. It applies to every path when omitted.

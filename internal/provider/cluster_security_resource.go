@@ -3,8 +3,10 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -29,6 +31,9 @@ var (
 	_ resource.ResourceWithValidateConfig = (*clusterSecurityResource)(nil)
 	_ resource.ResourceWithModifyPlan     = (*clusterSecurityResource)(nil)
 )
+
+// wafRuleIDPattern matches one numeric CRS rule ID.
+var wafRuleIDPattern = regexp.MustCompile(`^[0-9]+$`)
 
 type clusterSecurityResource struct {
 	client *skycloak.Client
@@ -81,18 +86,29 @@ type wafCategoriesModel struct {
 }
 
 type wafRuleExclusionModel struct {
-	RuleIDs types.List `tfsdk:"rule_ids"`
-	Paths   types.List `tfsdk:"paths"`
+	RuleIDs   types.List   `tfsdk:"rule_ids"`
+	Paths     types.List   `tfsdk:"paths"`
+	MatchType types.String `tfsdk:"match_type"`
+}
+
+type wafTargetExclusionModel struct {
+	RuleIDs   types.List   `tfsdk:"rule_ids"`
+	Target    types.String `tfsdk:"target"`
+	Name      types.String `tfsdk:"name"`
+	Paths     types.List   `tfsdk:"paths"`
+	MatchType types.String `tfsdk:"match_type"`
 }
 
 type wafModel struct {
-	Enabled        types.Bool              `tfsdk:"enabled"`
-	Mode           types.String            `tfsdk:"mode"`
-	Preset         types.String            `tfsdk:"preset"`
-	ParanoiaLevel  types.Int64             `tfsdk:"paranoia_level"`
-	Categories     *wafCategoriesModel     `tfsdk:"categories"`
-	ExclusionPaths types.List              `tfsdk:"exclusion_paths"`
-	RuleExclusions []wafRuleExclusionModel `tfsdk:"rule_exclusions"`
+	Enabled                types.Bool                `tfsdk:"enabled"`
+	Mode                   types.String              `tfsdk:"mode"`
+	Preset                 types.String              `tfsdk:"preset"`
+	ParanoiaLevel          types.Int64               `tfsdk:"paranoia_level"`
+	Categories             *wafCategoriesModel       `tfsdk:"categories"`
+	ExclusionPaths         types.List                `tfsdk:"exclusion_paths"`
+	ExclusionPathMatchType types.String              `tfsdk:"exclusion_path_match_type"`
+	RuleExclusions         []wafRuleExclusionModel   `tfsdk:"rule_exclusions"`
+	TargetExclusions       []wafTargetExclusionModel `tfsdk:"target_exclusions"`
 }
 
 type geoBlockingModel struct {
@@ -253,14 +269,29 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 							"webshell_detection":    schema.BoolAttribute{Required: true},
 						},
 					},
-					"exclusion_paths": schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "URL paths exempt from inspection."},
+					"exclusion_paths":           schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "URL paths exempt from inspection."},
+					"exclusion_path_match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
 					"rule_exclusions": schema.ListNestedAttribute{
 						Optional:            true,
 						MarkdownDescription: "CRS rules to disable.",
 						NestedObject: schema.NestedAttributeObject{
 							Attributes: map[string]schema.Attribute{
-								"rule_ids": schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "OWASP CRS rule IDs to disable."},
-								"paths":    schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths."},
+								"rule_ids":   schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "OWASP CRS rule IDs to disable."},
+								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths."},
+								"match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
+							},
+						},
+					},
+					"target_exclusions": schema.ListNestedAttribute{
+						Optional:            true,
+						MarkdownDescription: "Remove CRS rules from one named parameter, cookie or header only, optionally on given paths. The list is managed in full: removing it clears the stored exclusions.",
+						NestedObject: schema.NestedAttributeObject{
+							Attributes: map[string]schema.Attribute{
+								"rule_ids":   schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "Single OWASP CRS rule IDs (digits only, no ranges) to remove from the target.", Validators: []validator.List{listvalidator.SizeAtLeast(1), listvalidator.ValueStringsAre(stringvalidator.RegexMatches(wafRuleIDPattern, "must be a single rule ID made of digits"))}},
+								"target":     schema.StringAttribute{Required: true, MarkdownDescription: "The part of the request: `ARGS`, `ARGS_GET`, `ARGS_POST`, `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` or `REQUEST_HEADERS`.", Validators: []validator.String{stringvalidator.OneOf("ARGS", "ARGS_GET", "ARGS_POST", "REQUEST_COOKIES", "REQUEST_COOKIES_NAMES", "REQUEST_HEADERS")}},
+								"name":       schema.StringAttribute{Required: true, MarkdownDescription: "Literal name of the parameter, cookie or header. It is not a pattern.", Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
+								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths. It applies to every path when omitted."},
+								"match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
 							},
 						},
 					},

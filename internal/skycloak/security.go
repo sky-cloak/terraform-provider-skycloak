@@ -96,8 +96,19 @@ type WAFCategories struct {
 
 // WAFRuleExclusion disables specific CRS rules, optionally scoped to paths.
 type WAFRuleExclusion struct {
-	RuleIDs []string
-	Paths   []string
+	RuleIDs   []string
+	Paths     []string
+	MatchType string
+}
+
+// WAFTargetExclusion removes CRS rules from one named parameter, cookie or
+// header, optionally scoped to paths.
+type WAFTargetExclusion struct {
+	RuleIDs   []string
+	Target    string
+	Name      string
+	Paths     []string
+	MatchType string
 }
 
 // WAF configures the web application firewall.
@@ -108,7 +119,10 @@ type WAF struct {
 	ParanoiaLevel  int64
 	Categories     *WAFCategories
 	ExclusionPaths []string
-	RuleExclusions []WAFRuleExclusion
+	// ExclusionPathMatchType is "prefix" or "pattern"; empty means prefix.
+	ExclusionPathMatchType string
+	RuleExclusions         []WAFRuleExclusion
+	TargetExclusions       []WAFTargetExclusion
 }
 
 // GeoBlocking restricts access by country.
@@ -193,9 +207,18 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 		}
 		if ex := c.Waf.Exclusions; ex != nil {
 			w.ExclusionPaths = derefSlice(ex.Paths)
+			w.ExclusionPathMatchType = matchTypeString(ex.PathMatchType)
 			if ex.Rules != nil {
 				for _, re := range *ex.Rules {
-					w.RuleExclusions = append(w.RuleExclusions, WAFRuleExclusion{RuleIDs: re.RuleIds, Paths: derefSlice(re.Paths)})
+					w.RuleExclusions = append(w.RuleExclusions, WAFRuleExclusion{RuleIDs: re.RuleIds, Paths: derefSlice(re.Paths), MatchType: matchTypeString(re.MatchType)})
+				}
+			}
+			if ex.Targets != nil {
+				for _, te := range *ex.Targets {
+					w.TargetExclusions = append(w.TargetExclusions, WAFTargetExclusion{
+						RuleIDs: te.RuleIds, Target: string(te.Target), Name: te.Name,
+						Paths: derefSlice(te.Paths), MatchType: matchTypeString(te.MatchType),
+					})
 				}
 			}
 		}
@@ -309,26 +332,40 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig, stored 
 				SessionFixation: cat.SessionFixation, SqlInjection: cat.SQLInjection, WebshellDetection: cat.WebshellDetection,
 			}
 		}
-		if len(s.WAF.ExclusionPaths) > 0 || len(s.WAF.RuleExclusions) > 0 {
-			ex := &apiclient.WAFExclusions{}
-			if len(s.WAF.ExclusionPaths) > 0 {
-				p := s.WAF.ExclusionPaths
-				ex.Paths = &p
-			}
-			if len(s.WAF.RuleExclusions) > 0 {
-				rules := make([]apiclient.WAFRuleExclusion, 0, len(s.WAF.RuleExclusions))
-				for _, re := range s.WAF.RuleExclusions {
-					rule := apiclient.WAFRuleExclusion{RuleIds: re.RuleIDs}
-					if len(re.Paths) > 0 {
-						p := re.Paths
-						rule.Paths = &p
-					}
-					rules = append(rules, rule)
-				}
-				ex.Rules = &rules
-			}
-			w.Exclusions = ex
+		ex := &apiclient.WAFExclusions{}
+		if len(s.WAF.ExclusionPaths) > 0 {
+			p := s.WAF.ExclusionPaths
+			ex.Paths = &p
 		}
+		ex.PathMatchType = matchTypePtr(s.WAF.ExclusionPathMatchType)
+		if len(s.WAF.RuleExclusions) > 0 {
+			rules := make([]apiclient.WAFRuleExclusion, 0, len(s.WAF.RuleExclusions))
+			for _, re := range s.WAF.RuleExclusions {
+				rule := apiclient.WAFRuleExclusion{RuleIds: re.RuleIDs, MatchType: matchTypePtr(re.MatchType)}
+				if len(re.Paths) > 0 {
+					p := re.Paths
+					rule.Paths = &p
+				}
+				rules = append(rules, rule)
+			}
+			ex.Rules = &rules
+		}
+		// The list is always sent: an empty list clears stored target
+		// exclusions, while leaving it out would keep them.
+		targets := make([]apiclient.WAFTargetExclusion, 0, len(s.WAF.TargetExclusions))
+		for _, te := range s.WAF.TargetExclusions {
+			t := apiclient.WAFTargetExclusion{
+				RuleIds: te.RuleIDs, Target: apiclient.WAFExclusionTarget(te.Target), Name: te.Name,
+				MatchType: matchTypePtr(te.MatchType),
+			}
+			if len(te.Paths) > 0 {
+				p := te.Paths
+				t.Paths = &p
+			}
+			targets = append(targets, t)
+		}
+		ex.Targets = &targets
+		w.Exclusions = ex
 		c.Waf = w
 	}
 	if s.GeoBlocking != nil {
@@ -407,4 +444,19 @@ func endpointScopeFromAPI(s *apiclient.EndpointRateLimitScope) string {
 		return string(apiclient.PerIp)
 	}
 	return string(*s)
+}
+
+func matchTypeString(m *apiclient.WAFPathMatchType) string {
+	if m == nil || *m == "" {
+		return "prefix"
+	}
+	return string(*m)
+}
+
+func matchTypePtr(s string) *apiclient.WAFPathMatchType {
+	if s == "" {
+		return nil
+	}
+	m := apiclient.WAFPathMatchType(s)
+	return &m
 }
