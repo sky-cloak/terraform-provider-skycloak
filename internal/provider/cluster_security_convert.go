@@ -64,7 +64,8 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 	if w := m.WAF; w != nil {
 		out := &skycloak.WAF{
 			Enabled: w.Enabled.ValueBool(), Mode: w.Mode.ValueString(), Preset: w.Preset.ValueString(), ParanoiaLevel: w.ParanoiaLevel.ValueInt64(),
-			ExclusionPaths: stringListToSlice(ctx, w.ExclusionPaths, diags),
+			ExclusionPaths:         stringListToSlice(ctx, w.ExclusionPaths, diags),
+			ExclusionPathMatchType: w.ExclusionPathMatchType.ValueString(),
 		}
 		if c := w.Categories; c != nil {
 			out.Categories = &skycloak.WAFCategories{
@@ -76,7 +77,13 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 		}
 		for _, re := range w.RuleExclusions {
 			out.RuleExclusions = append(out.RuleExclusions, skycloak.WAFRuleExclusion{
-				RuleIDs: stringListToSlice(ctx, re.RuleIDs, diags), Paths: stringListToSlice(ctx, re.Paths, diags),
+				RuleIDs: stringListToSlice(ctx, re.RuleIDs, diags), Paths: stringListToSlice(ctx, re.Paths, diags), MatchType: re.MatchType.ValueString(),
+			})
+		}
+		for _, te := range w.TargetExclusions {
+			out.TargetExclusions = append(out.TargetExclusions, skycloak.WAFTargetExclusion{
+				RuleIDs: stringListToSlice(ctx, te.RuleIDs, diags), Target: te.Target.ValueString(), Name: te.Name.ValueString(),
+				Paths: stringListToSlice(ctx, te.Paths, diags), MatchType: te.MatchType.ValueString(),
 			})
 		}
 		sec.WAF = out
@@ -147,7 +154,8 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 	if w := sec.WAF; w != nil {
 		out := &wafModel{
 			Enabled: types.BoolValue(w.Enabled), Mode: types.StringValue(w.Mode), Preset: types.StringValue(w.Preset), ParanoiaLevel: types.Int64Value(w.ParanoiaLevel),
-			ExclusionPaths: sliceToStringList(ctx, w.ExclusionPaths, diags),
+			ExclusionPaths:         sliceToStringList(ctx, w.ExclusionPaths, diags),
+			ExclusionPathMatchType: types.StringValue(orPrefix(w.ExclusionPathMatchType)),
 		}
 		if c := w.Categories; c != nil {
 			out.Categories = &wafCategoriesModel{
@@ -159,7 +167,13 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		}
 		for _, re := range w.RuleExclusions {
 			out.RuleExclusions = append(out.RuleExclusions, wafRuleExclusionModel{
-				RuleIDs: sliceToStringList(ctx, re.RuleIDs, diags), Paths: sliceToStringList(ctx, re.Paths, diags),
+				RuleIDs: sliceToStringList(ctx, re.RuleIDs, diags), Paths: sliceToStringList(ctx, re.Paths, diags), MatchType: types.StringValue(orPrefix(re.MatchType)),
+			})
+		}
+		for _, te := range w.TargetExclusions {
+			out.TargetExclusions = append(out.TargetExclusions, wafTargetExclusionModel{
+				RuleIDs: sliceToStringList(ctx, te.RuleIDs, diags), Target: types.StringValue(te.Target), Name: types.StringValue(te.Name),
+				Paths: sliceToStringList(ctx, te.Paths, diags), MatchType: types.StringValue(orPrefix(te.MatchType)),
 			})
 		}
 		m.WAF = out
@@ -254,4 +268,12 @@ func loginProtectionToModel(ctx context.Context, lp *skycloak.LoginProtection, p
 		out.ExcludedRealms = types.SetNull(types.StringType)
 	}
 	return out
+}
+
+// orPrefix reads an empty match type as the default, prefix.
+func orPrefix(s string) string {
+	if s == "" {
+		return "prefix"
+	}
+	return s
 }

@@ -189,3 +189,85 @@ func TestModifyPlanUnknownRulesMarkSwitchUnknown(t *testing.T) {
 		t.Fatalf("switch must be unknown while the rules are unknown, got %v", got)
 	}
 }
+
+func wafAttributes(t *testing.T) map[string]schema.Attribute {
+	t.Helper()
+	var resp resource.SchemaResponse
+	NewClusterSecurityResource().Schema(context.Background(), resource.SchemaRequest{}, &resp)
+	w, ok := resp.Schema.Attributes["waf"].(schema.SingleNestedAttribute)
+	if !ok {
+		t.Fatal("waf is not a nested attribute")
+	}
+	return w.Attributes
+}
+
+func rejectedString(attr schema.StringAttribute, v string) bool {
+	failed := false
+	for _, val := range attr.Validators {
+		resp := &validator.StringResponse{}
+		val.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("x"), ConfigValue: types.StringValue(v)}, resp)
+		failed = failed || resp.Diagnostics.HasError()
+	}
+	return failed
+}
+
+func TestWAFMatchTypeValidatorAndDefault(t *testing.T) {
+	attrs := wafAttributes(t)
+	targets := attrs["target_exclusions"].(schema.ListNestedAttribute).NestedObject.Attributes
+	rules := attrs["rule_exclusions"].(schema.ListNestedAttribute).NestedObject.Attributes
+	for name, a := range map[string]schema.StringAttribute{
+		"exclusion_path_match_type": attrs["exclusion_path_match_type"].(schema.StringAttribute),
+		"rule match_type":           rules["match_type"].(schema.StringAttribute),
+		"target match_type":         targets["match_type"].(schema.StringAttribute),
+	} {
+		for _, tc := range []struct {
+			v    string
+			fail bool
+		}{{"prefix", false}, {"pattern", false}, {"regex", true}, {"", true}, {"Pattern", true}} {
+			if got := rejectedString(a, tc.v); got != tc.fail {
+				t.Errorf("%s %q: rejected = %v, want %v", name, tc.v, got, tc.fail)
+			}
+		}
+		var def defaults.StringResponse
+		a.Default.DefaultString(context.Background(), defaults.StringRequest{Path: path.Root("x")}, &def)
+		if !a.Optional || !a.Computed || def.PlanValue.ValueString() != "prefix" {
+			t.Errorf("%s must be optional with the default prefix", name)
+		}
+	}
+}
+
+func TestWAFTargetExclusionValidators(t *testing.T) {
+	attrs := wafAttributes(t)["target_exclusions"].(schema.ListNestedAttribute).NestedObject.Attributes
+	target := attrs["target"].(schema.StringAttribute)
+	for _, tc := range []struct {
+		v    string
+		fail bool
+	}{{"ARGS", false}, {"ARGS_GET", false}, {"ARGS_POST", false}, {"REQUEST_COOKIES", false}, {"REQUEST_COOKIES_NAMES", false}, {"REQUEST_HEADERS", false}, {"args", true}, {"XML", true}, {"", true}} {
+		if got := rejectedString(target, tc.v); got != tc.fail {
+			t.Errorf("target %q: rejected = %v, want %v", tc.v, got, tc.fail)
+		}
+	}
+	if !rejectedString(attrs["name"].(schema.StringAttribute), "") {
+		t.Error("an empty name must be refused")
+	}
+	if rejectedString(attrs["name"].(schema.StringAttribute), "redirect_uri") {
+		t.Error("a name must be accepted")
+	}
+
+	ids := attrs["rule_ids"].(schema.ListAttribute)
+	for _, tc := range []struct {
+		v    []string
+		fail bool
+	}{{[]string{"942100"}, false}, {[]string{"931100", "931120"}, false}, {[]string{}, true}, {[]string{"942100-942200"}, true}, {[]string{"abc"}, true}, {[]string{""}, true}} {
+		failed := false
+		for _, val := range ids.Validators {
+			l, _ := types.ListValueFrom(context.Background(), types.StringType, tc.v)
+			resp := &validator.ListResponse{}
+			val.ValidateList(context.Background(), validator.ListRequest{Path: path.Root("rule_ids"), ConfigValue: l}, resp)
+			failed = failed || resp.Diagnostics.HasError()
+		}
+		if failed != tc.fail {
+			t.Errorf("rule_ids %v: rejected = %v, want %v", tc.v, failed, tc.fail)
+		}
+	}
+}

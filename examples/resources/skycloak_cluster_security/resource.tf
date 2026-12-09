@@ -47,6 +47,20 @@ resource "skycloak_cluster_security" "production" {
     mode           = "block"
     preset         = "owasp_top_10"
     paranoia_level = 1
+
+    # In a pattern, * matches exactly one path segment.
+    exclusion_paths           = ["/realms/*/protocol/openid-connect/auth"]
+    exclusion_path_match_type = "pattern"
+
+    # Switch rules off for one named parameter only.
+    target_exclusions = [
+      {
+        rule_ids = ["931100", "931120"]
+        target   = "ARGS"
+        name     = "redirect_uri"
+        paths    = ["/realms/*/protocol/openid-connect/token"]
+      },
+    ]
   }
 
   geo_blocking = {
