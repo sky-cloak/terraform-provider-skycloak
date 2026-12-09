@@ -34,6 +34,8 @@ resource "skycloak_cluster_security" "production" {
       },
     ]
 
+    trusted_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24"]
+
     login_protection = {
       enabled           = true
       form_rpm          = 20

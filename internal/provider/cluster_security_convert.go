@@ -42,6 +42,10 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, skycloak.EndpointLimit{Path: e.Path.ValueString(), RPM: e.RPM.ValueInt64(), Scope: e.Scope.ValueString()})
 		}
+		if !rl.TrustedIPsOrCIDRs.IsNull() && !rl.TrustedIPsOrCIDRs.IsUnknown() {
+			out.TrustedIPsOrCIDRs = []string{}
+			diags.Append(rl.TrustedIPsOrCIDRs.ElementsAs(ctx, &out.TrustedIPsOrCIDRs, false)...)
+		}
 		if lp := rl.LoginProtection; lp != nil {
 			cfg := &skycloak.LoginProtection{Enabled: lp.Enabled.ValueBool()}
 			if !lp.FormRPM.IsNull() && !lp.FormRPM.IsUnknown() {
@@ -145,6 +149,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, endpointLimitModel{Path: types.StringValue(e.Path), RPM: types.Int64Value(e.RPM), Scope: types.StringValue(e.Scope)})
 		}
+		out.TrustedIPsOrCIDRs = trustedIPsToModel(ctx, rl.TrustedIPsOrCIDRs, prior, diags)
 		out.LoginProtection = loginProtectionToModel(ctx, rl.LoginProtection, prior, diags)
 		m.RateLimiting = out
 	} else {
@@ -233,6 +238,21 @@ func perIPRPMToModel(v *int64, prior *rateLimitingModel) types.Int64 {
 		return types.Int64Value(0)
 	}
 	return types.Int64Null()
+}
+
+// trustedIPsToModel maps the trusted list read from the API. An empty list
+// stays an empty set when the configuration declares one, and is null
+// otherwise.
+func trustedIPsToModel(ctx context.Context, trusted []string, prior *rateLimitingModel, diags *diag.Diagnostics) types.Set {
+	if len(trusted) > 0 {
+		v, d := types.SetValueFrom(ctx, types.StringType, trusted)
+		diags.Append(d...)
+		return v
+	}
+	if prior != nil && !prior.TrustedIPsOrCIDRs.IsNull() && !prior.TrustedIPsOrCIDRs.IsUnknown() && len(prior.TrustedIPsOrCIDRs.Elements()) == 0 {
+		return types.SetValueMust(types.StringType, []attr.Value{})
+	}
+	return types.SetNull(types.StringType)
 }
 
 // loginProtectionToModel maps the Login protection block read from the API.

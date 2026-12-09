@@ -62,6 +62,9 @@ func securityResourceState(t *testing.T, m clusterSecurityModel) tfsdk.State {
 	if m.DenyIPsOrCIDRs.ElementType(context.Background()) == nil {
 		m.DenyIPsOrCIDRs = types.SetNull(types.StringType)
 	}
+	if m.RateLimiting != nil && m.RateLimiting.TrustedIPsOrCIDRs.ElementType(context.Background()) == nil {
+		m.RateLimiting.TrustedIPsOrCIDRs = types.SetNull(types.StringType)
+	}
 	var sr resource.SchemaResponse
 	(&clusterSecurityResource{}).Schema(context.Background(), resource.SchemaRequest{}, &sr)
 	state := tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(context.Background()), nil)}

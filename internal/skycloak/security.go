@@ -63,6 +63,10 @@ type RateLimiting struct {
 	PerIPRPM       *int64
 	EndpointLimits []EndpointLimit
 
+	// TrustedIPsOrCIDRs is nil when the list is not managed: the stored list is
+	// then left as it is. An empty slice clears it.
+	TrustedIPsOrCIDRs []string
+
 	// LoginProtection is nil when the block is not managed: the stored setting
 	// is then left as it is.
 	LoginProtection *LoginProtection
@@ -181,6 +185,7 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 				rl.EndpointLimits = append(rl.EndpointLimits, EndpointLimit{Path: e.Path, RPM: int64(e.Rpm), Scope: endpointScopeFromAPI(e.Scope)})
 			}
 		}
+		rl.TrustedIPsOrCIDRs = derefSlice(c.RateLimiting.TrustedIpsOrCidrs)
 		if lp := c.RateLimiting.LoginProtection; lp != nil {
 			lpOut := &LoginProtection{Enabled: lp.Enabled, ExcludedRealms: derefSlice(lp.ExcludedRealms)}
 			if lp.FormRpm != nil {
@@ -303,6 +308,10 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig, stored 
 				lims = append(lims, lim)
 			}
 			rl.EndpointLimits = &lims
+		}
+		if s.RateLimiting.TrustedIPsOrCIDRs != nil {
+			trusted := s.RateLimiting.TrustedIPsOrCIDRs
+			rl.TrustedIpsOrCidrs = &trusted
 		}
 		if lp := s.RateLimiting.LoginProtection; lp != nil {
 			cfg := &apiclient.LoginProtectionConfig{Enabled: lp.Enabled}

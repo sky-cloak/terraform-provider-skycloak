@@ -440,3 +440,51 @@ func TestClusterSecurityWAFPatternAndTargetExclusions(t *testing.T) {
 		t.Fatalf("no target exclusions must be sent as an empty list so stored ones are cleared: %s", body)
 	}
 }
+
+func TestClusterSecurityTrustedIPs(t *testing.T) {
+	body := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, `{"rate_limiting":{"enabled":true,"trusted_ips_or_cidrs":["192.0.2.10","198.51.100.0/24"]}}`)
+		default:
+			raw, _ := io.ReadAll(r.Body)
+			body = string(raw)
+			writeJSON(w, 200, body)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(srv.URL)
+
+	got, err := c.GetClusterSecurity(context.Background(), cuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := got.RateLimiting.TrustedIPsOrCIDRs; len(tr) != 2 || tr[0] != "192.0.2.10" || tr[1] != "198.51.100.0/24" {
+		t.Fatalf("trusted list: %v", tr)
+	}
+
+	_, err = c.UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{RateLimiting: &RateLimiting{Enabled: true, TrustedIPsOrCIDRs: []string{"203.0.113.5"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"trusted_ips_or_cidrs":["203.0.113.5"]`) {
+		t.Fatalf("missing trusted list in %s", body)
+	}
+
+	_, err = c.UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{RateLimiting: &RateLimiting{Enabled: true, TrustedIPsOrCIDRs: []string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"trusted_ips_or_cidrs":[]`) {
+		t.Fatalf("an empty list must be sent to clear it: %s", body)
+	}
+
+	_, err = c.UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{RateLimiting: &RateLimiting{Enabled: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "trusted_ips_or_cidrs") {
+		t.Fatalf("an unmanaged list must be left out: %s", body)
+	}
+}

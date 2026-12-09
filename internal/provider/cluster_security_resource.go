@@ -56,11 +56,12 @@ type endpointLimitModel struct {
 }
 
 type rateLimitingModel struct {
-	Enabled         types.Bool            `tfsdk:"enabled"`
-	GlobalRPM       types.Int64           `tfsdk:"global_rpm"`
-	PerIPRPM        types.Int64           `tfsdk:"per_ip_rpm"`
-	EndpointLimits  []endpointLimitModel  `tfsdk:"endpoint_limits"`
-	LoginProtection *loginProtectionModel `tfsdk:"login_protection"`
+	Enabled           types.Bool            `tfsdk:"enabled"`
+	GlobalRPM         types.Int64           `tfsdk:"global_rpm"`
+	PerIPRPM          types.Int64           `tfsdk:"per_ip_rpm"`
+	EndpointLimits    []endpointLimitModel  `tfsdk:"endpoint_limits"`
+	TrustedIPsOrCIDRs types.Set             `tfsdk:"trusted_ips_or_cidrs"`
+	LoginProtection   *loginProtectionModel `tfsdk:"login_protection"`
 }
 
 type loginProtectionModel struct {
@@ -212,6 +213,14 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 								},
 							},
 						},
+					},
+					"trusted_ips_or_cidrs": schema.SetAttribute{
+						Optional:            true,
+						Computed:            true,
+						ElementType:         types.StringType,
+						PlanModifiers:       []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
+						Validators:          []validator.Set{trustedIPsEntries()},
+						MarkdownDescription: "IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the rate limiting plan feature. At most 20 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/32` or narrower. A bare address is a single host, and the same host or range may not be listed twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply to them. Omit the attribute to leave the stored list as it is; set it to an empty set to clear it.",
 					},
 					"login_protection": schema.SingleNestedAttribute{
 						Optional:            true,
