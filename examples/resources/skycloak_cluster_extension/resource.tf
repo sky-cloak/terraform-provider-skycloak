@@ -1,4 +1,4 @@
-# Look up a marketplace extension by name.
+# Look up an extension by name.
 data "skycloak_extensions" "all" {}
 
 locals {
