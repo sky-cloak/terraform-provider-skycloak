@@ -14,8 +14,12 @@ import (
 func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag.Diagnostics) *skycloak.ClusterSecurity {
 	sec := &skycloak.ClusterSecurity{}
 
-	if len(m.IPAccessControl) > 0 {
+	if len(m.IPAccessControl) > 0 || (!m.IPAccessControlEnabled.IsNull() && !m.IPAccessControlEnabled.IsUnknown()) {
 		ipc := &skycloak.IPAccessControl{}
+		if !m.IPAccessControlEnabled.IsNull() && !m.IPAccessControlEnabled.IsUnknown() {
+			enabled := m.IPAccessControlEnabled.ValueBool()
+			ipc.Enabled = &enabled
+		}
 		for _, r := range m.IPAccessControl {
 			ipc.PathRules = append(ipc.PathRules, skycloak.IPPathRule{
 				Path: r.Path.ValueString(), Description: r.Description.ValueString(),
@@ -83,6 +87,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 	m.ID = types.StringValue(m.ClusterID.ValueString() + "/security")
 
 	m.IPAccessControl = nil
+	m.IPAccessControlEnabled = types.BoolValue(sec.IPAccessControl != nil && sec.IPAccessControl.Enabled != nil && *sec.IPAccessControl.Enabled)
 	if sec.IPAccessControl != nil {
 		for _, r := range sec.IPAccessControl.PathRules {
 			m.IPAccessControl = append(m.IPAccessControl, ipPathRuleModel{

@@ -2325,6 +2325,9 @@ type HexColor = string
 
 // IPAccessControlConfig defines model for IPAccessControlConfig.
 type IPAccessControlConfig struct {
+	// DenyIpsOrCidrs IPv4 and IPv6 addresses and CIDRs blocked on every path, before path rules and the geo-blocking check. At most 1000 entries. IPv4 CIDRs must be /8 or narrower and IPv6 CIDRs /32 or narrower, so `0.0.0.0/0` and `::/0` are rejected. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. The list is enforced only while `enabled` is true. Omit the field to keep the current list; send an empty list to clear it. Send the full list in one call.
+	DenyIpsOrCidrs *[]string `json:"deny_ips_or_cidrs,omitempty"`
+
 	// Enabled Whether IP access control is enabled. When false, no path rules are enforced.
 	Enabled   *bool        `json:"enabled,omitempty"`
 	PathRules []IPPathRule `json:"path_rules"`

@@ -213,3 +213,112 @@ func TestClusterSecurityOmitsUnsetPerIP(t *testing.T) {
 		t.Fatalf("unset per_ip_rpm must be left out: %s", body)
 	}
 }
+
+func TestClusterSecurityIPAccessEnabledAndDenyList(t *testing.T) {
+	const cuid = "11111111-1111-4111-8111-111111111111"
+	cases := []struct {
+		name    string
+		current string
+		desired *IPAccessControl
+		want    []string
+		notWant []string
+	}{
+		{
+			name:    "unset switch keeps stored on",
+			current: `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10","198.51.100.0/24"]}}`,
+			desired: &IPAccessControl{PathRules: []IPPathRule{{Path: "/admin", AllowedCIDRs: []string{"203.0.113.0/24"}}}},
+			want:    []string{`"enabled":true`, `"deny_ips_or_cidrs":["192.0.2.10","198.51.100.0/24"]`, `"/admin"`},
+		},
+		{
+			name:    "unset switch keeps stored off and sends it",
+			current: `{"ip_access_control":{"enabled":false,"path_rules":[],"deny_ips_or_cidrs":["2001:db8::/32"]}}`,
+			desired: &IPAccessControl{},
+			want:    []string{`"enabled":false`, `"deny_ips_or_cidrs":["2001:db8::/32"]`},
+		},
+		{
+			name:    "rules with an unset switch and stored off send on",
+			current: `{"ip_access_control":{"enabled":false,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`,
+			desired: &IPAccessControl{PathRules: []IPPathRule{{Path: "/admin", AllowedIPs: []string{"203.0.113.5"}}}},
+			want:    []string{`"enabled":true`, `"/admin"`, `"deny_ips_or_cidrs":["192.0.2.10"]`},
+		},
+		{
+			name:    "destroy body turns the switch off and keeps the deny list",
+			current: `{"ip_access_control":{"enabled":true,"path_rules":[{"path":"/admin"}],"deny_ips_or_cidrs":["198.51.100.0/24"]}}`,
+			desired: &IPAccessControl{Enabled: boolPtr(false)},
+			want:    []string{`"enabled":false`, `"path_rules":[]`, `"deny_ips_or_cidrs":["198.51.100.0/24"]`},
+		},
+		{
+			name:    "stored value absent is sent as off",
+			current: `{"ip_access_control":{"path_rules":[]}}`,
+			desired: &IPAccessControl{},
+			want:    []string{`"enabled":false`},
+			notWant: []string{"deny_ips_or_cidrs"},
+		},
+		{
+			name:    "set switch wins and the deny list is kept",
+			current: `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`,
+			desired: &IPAccessControl{Enabled: boolPtr(false)},
+			want:    []string{`"enabled":false`, `"deny_ips_or_cidrs":["192.0.2.10"]`},
+		},
+		{
+			name:    "no desired section still carries the stored switch and list",
+			current: `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`,
+			want:    []string{`"enabled":true`, `"deny_ips_or_cidrs":["192.0.2.10"]`},
+		},
+		{
+			name:    "no stored section and no desired section sends none",
+			current: `{}`,
+			notWant: []string{"ip_access_control"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var putBody string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					writeJSON(w, 200, tc.current)
+					return
+				}
+				raw, _ := io.ReadAll(r.Body)
+				putBody = string(raw)
+				writeJSON(w, 200, putBody)
+			}))
+			defer srv.Close()
+
+			_, err := newTestClient(srv.URL).UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{IPAccessControl: tc.desired})
+			if err != nil {
+				t.Fatalf("UpdateClusterSecurity: %v", err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(putBody, w) {
+					t.Errorf("body missing %s: %s", w, putBody)
+				}
+			}
+			for _, w := range tc.notWant {
+				if strings.Contains(putBody, w) {
+					t.Errorf("body has %s: %s", w, putBody)
+				}
+			}
+		})
+	}
+}
+
+func TestClusterSecurityReadsIPAccessEnabledAndDenyList(t *testing.T) {
+	const cuid = "11111111-1111-4111-8111-111111111111"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`)
+	}))
+	defer srv.Close()
+	got, err := newTestClient(srv.URL).GetClusterSecurity(context.Background(), cuid)
+	if err != nil || got.IPAccessControl == nil {
+		t.Fatalf("GetClusterSecurity: %+v, %v", got, err)
+	}
+	if got.IPAccessControl.Enabled == nil || !*got.IPAccessControl.Enabled {
+		t.Fatalf("enabled = %v", got.IPAccessControl.Enabled)
+	}
+	if want := []string{"192.0.2.10"}; !reflect.DeepEqual(got.IPAccessControl.DenyIPsOrCIDRs, want) {
+		t.Fatalf("deny list = %v, want %v", got.IPAccessControl.DenyIPsOrCIDRs, want)
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }

@@ -82,3 +82,45 @@ func TestApplySecurityExplicitZeroPerIPWithNullPrior(t *testing.T) {
 		t.Fatalf("got %v", m.RateLimiting.PerIPRPM)
 	}
 }
+
+func TestSecurityFromModelIPAccessEnabled(t *testing.T) {
+	var diags diag.Diagnostics
+	ctx := context.Background()
+
+	// Unset (unknown on create): nothing is sent, the facade keeps the stored value.
+	m := &clusterSecurityModel{IPAccessControlEnabled: types.BoolUnknown()}
+	if sec := securityFromModel(ctx, m, &diags); sec.IPAccessControl != nil {
+		t.Fatalf("unknown switch without rules must not build a section: %+v", sec.IPAccessControl)
+	}
+
+	// Set without rules: the switch is sent as given.
+	m = &clusterSecurityModel{IPAccessControlEnabled: types.BoolValue(false)}
+	sec := securityFromModel(ctx, m, &diags)
+	if sec.IPAccessControl == nil || sec.IPAccessControl.Enabled == nil || *sec.IPAccessControl.Enabled {
+		t.Fatalf("false switch must be sent: %+v", sec.IPAccessControl)
+	}
+
+	// Rules with the switch unknown: the section is built without a value.
+	m = &clusterSecurityModel{IPAccessControlEnabled: types.BoolUnknown(), IPAccessControl: []ipPathRuleModel{{
+		Path: types.StringValue("/admin"), Description: types.StringNull(), AllowedIPs: types.ListNull(types.StringType), AllowedCIDRs: types.ListNull(types.StringType),
+	}}}
+	sec = securityFromModel(ctx, m, &diags)
+	if sec.IPAccessControl == nil || sec.IPAccessControl.Enabled != nil || len(sec.IPAccessControl.PathRules) != 1 {
+		t.Fatalf("rules with unset switch: %+v", sec.IPAccessControl)
+	}
+}
+
+func TestApplySecurityIPAccessEnabled(t *testing.T) {
+	var diags diag.Diagnostics
+	on := true
+	m := &clusterSecurityModel{ClusterID: types.StringValue("c1")}
+	applySecurityToModel(context.Background(), &skycloak.ClusterSecurity{IPAccessControl: &skycloak.IPAccessControl{Enabled: &on}}, m, &diags)
+	if !m.IPAccessControlEnabled.ValueBool() {
+		t.Fatalf("got %v", m.IPAccessControlEnabled)
+	}
+	// No stored section reads as off, never null, so refresh and import populate it.
+	applySecurityToModel(context.Background(), &skycloak.ClusterSecurity{}, m, &diags)
+	if m.IPAccessControlEnabled.IsNull() || m.IPAccessControlEnabled.ValueBool() {
+		t.Fatalf("got %v", m.IPAccessControlEnabled)
+	}
+}

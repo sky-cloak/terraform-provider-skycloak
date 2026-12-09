@@ -16,6 +16,11 @@ Edge-security configuration for a cluster: IP allow-listing, rate limiting, WAF,
 resource "skycloak_cluster_security" "production" {
   cluster_id = skycloak_cluster.production.id
 
+  # Turns the path rules below on. Leave it out to keep the stored value; path
+  # rules with it left out turn it on, and `false` with path rules is rejected
+  # at plan time.
+  ip_access_control_enabled = true
+
   # Lock the admin console down to the office network.
   ip_access_control = [
     {
@@ -76,6 +81,7 @@ resource "skycloak_cluster_security" "production" {
 - `captcha` (Attributes) Login-flow CAPTCHA challenges. Omit to leave the server's CAPTCHA settings unmanaged. (see [below for nested schema](#nestedatt--captcha))
 - `geo_blocking` (Attributes) Country-based access control. (see [below for nested schema](#nestedatt--geo_blocking))
 - `ip_access_control` (Attributes List) Per-path IP allow rules. (see [below for nested schema](#nestedatt--ip_access_control))
+- `ip_access_control_enabled` (Boolean) Whether IP access control is on. When it is off, the path rules and the cluster deny list are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.
 - `rate_limiting` (Attributes) Request-rate ceilings. (see [below for nested schema](#nestedatt--rate_limiting))
 - `waf` (Attributes) Web application firewall. (see [below for nested schema](#nestedatt--waf))
 

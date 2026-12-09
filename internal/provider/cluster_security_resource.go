@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -20,9 +21,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = (*clusterSecurityResource)(nil)
-	_ resource.ResourceWithConfigure   = (*clusterSecurityResource)(nil)
-	_ resource.ResourceWithImportState = (*clusterSecurityResource)(nil)
+	_ resource.Resource                   = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithConfigure      = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithImportState    = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*clusterSecurityResource)(nil)
 )
 
 type clusterSecurityResource struct {
@@ -103,14 +106,15 @@ type captchaModel struct {
 }
 
 type clusterSecurityModel struct {
-	ID              types.String        `tfsdk:"id"`
-	ClusterID       types.String        `tfsdk:"cluster_id"`
-	IPAccessControl []ipPathRuleModel   `tfsdk:"ip_access_control"`
-	RateLimiting    *rateLimitingModel  `tfsdk:"rate_limiting"`
-	WAF             *wafModel           `tfsdk:"waf"`
-	GeoBlocking     *geoBlockingModel   `tfsdk:"geo_blocking"`
-	BotManagement   *botManagementModel `tfsdk:"bot_management"`
-	CAPTCHA         *captchaModel       `tfsdk:"captcha"`
+	ID                     types.String        `tfsdk:"id"`
+	ClusterID              types.String        `tfsdk:"cluster_id"`
+	IPAccessControl        []ipPathRuleModel   `tfsdk:"ip_access_control"`
+	IPAccessControlEnabled types.Bool          `tfsdk:"ip_access_control_enabled"`
+	RateLimiting           *rateLimitingModel  `tfsdk:"rate_limiting"`
+	WAF                    *wafModel           `tfsdk:"waf"`
+	GeoBlocking            *geoBlockingModel   `tfsdk:"geo_blocking"`
+	BotManagement          *botManagementModel `tfsdk:"bot_management"`
+	CAPTCHA                *captchaModel       `tfsdk:"captcha"`
 }
 
 func (r *clusterSecurityResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -141,6 +145,12 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 						"allowed_cidrs": schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "CIDR ranges to allow."},
 					},
 				},
+			},
+			"ip_access_control_enabled": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				MarkdownDescription: "Whether IP access control is on. When it is off, the path rules and the cluster deny list are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.",
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"rate_limiting": schema.SingleNestedAttribute{
 				Optional:            true,
@@ -323,15 +333,16 @@ func (r *clusterSecurityResource) Update(ctx context.Context, req resource.Updat
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete clears the managed sections (resets to an empty security config,
-// preserving CAPTCHA).
+// Delete turns IP access control off and leaves the other stored settings in
+// place, including the stored deny list and CAPTCHA.
 func (r *clusterSecurityResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state clusterSecurityModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if _, err := r.client.UpdateClusterSecurity(ctx, state.ClusterID.ValueString(), &skycloak.ClusterSecurity{}); err != nil && !skycloak.IsNotFound(err) {
+	off := false
+	if _, err := r.client.UpdateClusterSecurity(ctx, state.ClusterID.ValueString(), &skycloak.ClusterSecurity{IPAccessControl: &skycloak.IPAccessControl{Enabled: &off}}); err != nil && !skycloak.IsNotFound(err) {
 		resp.Diagnostics.AddError("Unable to reset cluster security", err.Error())
 	}
 }
@@ -339,4 +350,47 @@ func (r *clusterSecurityResource) Delete(ctx context.Context, req resource.Delet
 func (r *clusterSecurityResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("cluster_id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID+"/security")...)
+}
+
+// ValidateConfig refuses path rules with IP access control turned off: the API
+// switches it on whenever path rules exist, so the apply would otherwise end in
+// a value the plan did not show.
+func (r *clusterSecurityResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var enabled types.Bool
+	var rules types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &enabled)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control"), &rules)...)
+	if resp.Diagnostics.HasError() || enabled.IsNull() || enabled.IsUnknown() || rules.IsNull() || rules.IsUnknown() {
+		return
+	}
+	if !enabled.ValueBool() && len(rules.Elements()) > 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("ip_access_control_enabled"),
+			"Path rules require IP access control to be on",
+			"ip_access_control_enabled is false while ip_access_control has path rules. Path rules require IP access control to be on: set ip_access_control_enabled to true or leave it out, or remove the path rules.")
+	}
+}
+
+// ModifyPlan plans IP access control as on when path rules are configured and
+// the switch is left unset, which is the state the API stores for them.
+func (r *clusterSecurityResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var enabled types.Bool
+	var rules types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &enabled)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("ip_access_control"), &rules)...)
+	if resp.Diagnostics.HasError() || !enabled.IsNull() || rules.IsNull() {
+		return
+	}
+	if rules.IsUnknown() {
+		// Whether the rules turn the switch on is not known yet, so the
+		// planned value cannot be the stored one.
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolUnknown())...)
+		return
+	}
+	if len(rules.Elements()) == 0 {
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolValue(true))...)
 }
