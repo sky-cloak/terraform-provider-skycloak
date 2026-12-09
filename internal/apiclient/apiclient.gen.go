@@ -2325,6 +2325,9 @@ type HexColor = string
 
 // IPAccessControlConfig defines model for IPAccessControlConfig.
 type IPAccessControlConfig struct {
+	// DenyIpsOrCidrs IPv4 and IPv6 addresses and CIDRs blocked on every path, before path rules and the geo-blocking check. At most 1000 entries. IPv4 CIDRs must be /8 or narrower and IPv6 CIDRs /32 or narrower, so `0.0.0.0/0` and `::/0` are rejected. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. The list is enforced only while `enabled` is true. Omit the field to keep the current list; send an empty list to clear it. Send the full list in one call.
+	DenyIpsOrCidrs *[]string `json:"deny_ips_or_cidrs,omitempty"`
+
 	// Enabled Whether IP access control is enabled. When false, no path rules are enforced.
 	Enabled   *bool        `json:"enabled,omitempty"`
 	PathRules []IPPathRule `json:"path_rules"`
@@ -2488,6 +2491,19 @@ type LoginInternationalizationConfig struct {
 
 	// SupportedLocales Locales available to users. Must include `default_locale`.
 	SupportedLocales []string `json:"supported_locales" validate:"dive,bcp47_language_tag"`
+}
+
+// LoginProtectionConfig Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting. It needs the `rate_limiting` plan feature and is enforced only while `rate_limiting.enabled` is true. Off until turned on. Omit the block from a rate limiting update to keep the stored setting.
+type LoginProtectionConfig struct {
+	// AuthorizationRpm Requests per minute per client IP for the authorization endpoint. Defaults to 120 when omitted.
+	AuthorizationRpm *int `json:"authorization_rpm,omitempty"`
+	Enabled          bool `json:"enabled"`
+
+	// ExcludedRealms Realm names that Login protection does not count.
+	ExcludedRealms *[]string `json:"excluded_realms,omitempty"`
+
+	// FormRpm Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. Defaults to 20 when omitted.
+	FormRpm *int `json:"form_rpm,omitempty"`
 }
 
 // MachineToMachineAnalytics Machine-to-machine (client credentials grant) authentication analytics.
@@ -2803,6 +2819,9 @@ type RateLimitingConfig struct {
 
 	// GlobalRpm Global requests-per-minute ceiling across all clients.
 	GlobalRpm *int `json:"global_rpm,omitempty"`
+
+	// LoginProtection Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting. It needs the `rate_limiting` plan feature and is enforced only while `rate_limiting.enabled` is true. Off until turned on. Omit the block from a rate limiting update to keep the stored setting.
+	LoginProtection *LoginProtectionConfig `json:"login_protection,omitempty"`
 
 	// PerIpRpm Per-source-IP requests-per-minute ceiling. Must be 0 (disabled) or at least 60.
 	PerIpRpm *int `json:"per_ip_rpm,omitempty"`

@@ -16,6 +16,11 @@ Edge-security configuration for a cluster: IP allow-listing, rate limiting, WAF,
 resource "skycloak_cluster_security" "production" {
   cluster_id = skycloak_cluster.production.id
 
+  # Turns the path rules below on. Leave it out to keep the stored value; path
+  # rules with it left out turn it on, and `false` with path rules is rejected
+  # at plan time.
+  ip_access_control_enabled = true
+
   # Lock the admin console down to the office network.
   ip_access_control = [
     {
@@ -24,6 +29,12 @@ resource "skycloak_cluster_security" "production" {
       allowed_cidrs = ["203.0.113.0/24"]
     },
   ]
+
+  # Addresses blocked on every path. The list only applies while
+  # ip_access_control_enabled is true. It is managed in full: a deny list stored
+  # outside Terraform is cleared on the next apply unless it is declared here,
+  # and removing the attribute clears it.
+  deny_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
 
   rate_limiting = {
     enabled    = true
@@ -37,6 +48,13 @@ resource "skycloak_cluster_security" "production" {
         scope = "per_ip"
       },
     ]
+
+    login_protection = {
+      enabled           = true
+      form_rpm          = 20
+      authorization_rpm = 120
+      excluded_realms   = ["internal"]
+    }
   }
 
   waf = {
@@ -74,8 +92,10 @@ resource "skycloak_cluster_security" "production" {
 
 - `bot_management` (Attributes) Bot detection and challenges. (see [below for nested schema](#nestedatt--bot_management))
 - `captcha` (Attributes) Login-flow CAPTCHA challenges. Omit to leave the server's CAPTCHA settings unmanaged. (see [below for nested schema](#nestedatt--captcha))
+- `deny_ips_or_cidrs` (Set of String) IPv4 and IPv6 addresses and CIDRs blocked on every path of the cluster. It only applies while IP access control is on (see `ip_access_control_enabled`). The list is managed in full: a deny list stored outside Terraform is cleared on the next apply unless it is declared here, and removing the attribute clears it. At most 1000 entries. `0.0.0.0/0` and `::/0` are rejected, IPv4 CIDRs must be `/8` or narrower and IPv6 CIDRs `/32` or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form.
 - `geo_blocking` (Attributes) Country-based access control. (see [below for nested schema](#nestedatt--geo_blocking))
 - `ip_access_control` (Attributes List) Per-path IP allow rules. (see [below for nested schema](#nestedatt--ip_access_control))
+- `ip_access_control_enabled` (Boolean) Whether IP access control is on. When it is off, the path rules and `deny_ips_or_cidrs` are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.
 - `rate_limiting` (Attributes) Request-rate ceilings. (see [below for nested schema](#nestedatt--rate_limiting))
 - `waf` (Attributes) Web application firewall. (see [below for nested schema](#nestedatt--waf))
 
@@ -149,6 +169,7 @@ Optional:
 
 - `endpoint_limits` (Attributes List) Per-path request limits. A path is matched exactly, ignoring the query string. (see [below for nested schema](#nestedatt--rate_limiting--endpoint_limits))
 - `global_rpm` (Number) Global requests-per-minute ceiling.
+- `login_protection` (Attributes) Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is. (see [below for nested schema](#nestedatt--rate_limiting--login_protection))
 - `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.
 
 <a id="nestedatt--rate_limiting--endpoint_limits"></a>
@@ -162,6 +183,20 @@ Required:
 Optional:
 
 - `scope` (String) How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.
+
+
+<a id="nestedatt--rate_limiting--login_protection"></a>
+### Nested Schema for `rate_limiting.login_protection`
+
+Required:
+
+- `enabled` (Boolean) Whether Login protection is enabled.
+
+Optional:
+
+- `authorization_rpm` (Number) Requests per minute per client IP for the authorization endpoint. The server default is `120`.
+- `excluded_realms` (Set of String) Names of realms that Login protection does not count.
+- `form_rpm` (Number) Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. The server default is `20`.
 
 
 

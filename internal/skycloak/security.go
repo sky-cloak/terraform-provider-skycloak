@@ -33,9 +33,18 @@ type IPPathRule struct {
 	AllowedCIDRs []string
 }
 
-// IPAccessControl holds per-path IP allow rules.
+// IPAccessControl holds per-path IP allow rules, the stored deny list and the
+// switch that turns both on.
 type IPAccessControl struct {
+	// Enabled is always set when read. On update a nil value keeps the stored
+	// switch; the API reads an absent value as off, so the stored value is sent
+	// explicitly rather than left out.
+	Enabled   *bool
 	PathRules []IPPathRule
+	// DenyIPsOrCIDRs is the list blocked on every path. On update a nil value
+	// keeps the stored list; a non-nil value replaces it, and an empty one
+	// clears it.
+	DenyIPsOrCIDRs []string
 }
 
 // EndpointLimit caps requests-per-minute on a path.
@@ -53,6 +62,20 @@ type RateLimiting struct {
 	// disabled explicitly.
 	PerIPRPM       *int64
 	EndpointLimits []EndpointLimit
+
+	// LoginProtection is nil when the block is not managed: the stored setting
+	// is then left as it is.
+	LoginProtection *LoginProtection
+}
+
+// LoginProtection holds the per-client-IP limits on the sign-in forms and the
+// authorization endpoint. A nil limit leaves the server default in place.
+type LoginProtection struct {
+	Enabled          bool
+	FormRPM          *int64
+	AuthorizationRPM *int64
+	// ExcludedRealms is nil when unset; an empty slice clears the list.
+	ExcludedRealms []string
 }
 
 // WAFCategories toggles OWASP CRS rule categories (used when preset is custom).
@@ -123,7 +146,8 @@ func derefSlice(p *[]string) []string {
 func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 	out := &ClusterSecurity{}
 	if c.IpAccessControl != nil {
-		ipc := &IPAccessControl{}
+		enabled := c.IpAccessControl.Enabled != nil && *c.IpAccessControl.Enabled
+		ipc := &IPAccessControl{Enabled: &enabled, DenyIPsOrCIDRs: derefSlice(c.IpAccessControl.DenyIpsOrCidrs)}
 		for _, r := range c.IpAccessControl.PathRules {
 			ipc.PathRules = append(ipc.PathRules, IPPathRule{
 				Path: r.Path, Description: strDerefPtr(r.Description),
@@ -142,6 +166,18 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 			for _, e := range *c.RateLimiting.EndpointLimits {
 				rl.EndpointLimits = append(rl.EndpointLimits, EndpointLimit{Path: e.Path, RPM: int64(e.Rpm), Scope: endpointScopeFromAPI(e.Scope)})
 			}
+		}
+		if lp := c.RateLimiting.LoginProtection; lp != nil {
+			lpOut := &LoginProtection{Enabled: lp.Enabled, ExcludedRealms: derefSlice(lp.ExcludedRealms)}
+			if lp.FormRpm != nil {
+				v := int64(*lp.FormRpm)
+				lpOut.FormRPM = &v
+			}
+			if lp.AuthorizationRpm != nil {
+				v := int64(*lp.AuthorizationRpm)
+				lpOut.AuthorizationRPM = &v
+			}
+			rl.LoginProtection = lpOut
 		}
 		out.RateLimiting = rl
 	}
@@ -182,10 +218,17 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 
 // applyToAPI overlays the managed sections onto an existing API config,
 // leaving any field this facade does not manage (e.g. captcha) untouched.
-func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
-	if s.IPAccessControl != nil {
-		rules := make([]apiclient.IPPathRule, 0, len(s.IPAccessControl.PathRules))
-		for _, r := range s.IPAccessControl.PathRules {
+//
+// stored is the IP access control section as it was before the update; its
+// switch and deny list carry over when the desired state does not set them.
+func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig, stored *apiclient.IPAccessControlConfig) {
+	if s.IPAccessControl != nil || stored != nil {
+		desired := s.IPAccessControl
+		if desired == nil {
+			desired = &IPAccessControl{}
+		}
+		rules := make([]apiclient.IPPathRule, 0, len(desired.PathRules))
+		for _, r := range desired.PathRules {
 			rule := apiclient.IPPathRule{Path: r.Path}
 			rule.Description = strPtr(r.Description)
 			if len(r.AllowedIPs) > 0 {
@@ -198,7 +241,23 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 			}
 			rules = append(rules, rule)
 		}
-		c.IpAccessControl = &apiclient.IPAccessControlConfig{PathRules: rules}
+		ip := &apiclient.IPAccessControlConfig{PathRules: rules}
+		enabled := stored != nil && stored.Enabled != nil && *stored.Enabled
+		switch {
+		case desired.Enabled != nil:
+			enabled = *desired.Enabled
+		case len(desired.PathRules) > 0:
+			// Path rules only take effect while the switch is on.
+			enabled = true
+		}
+		ip.Enabled = &enabled
+		if desired.DenyIPsOrCIDRs != nil {
+			deny := desired.DenyIPsOrCIDRs
+			ip.DenyIpsOrCidrs = &deny
+		} else if stored != nil {
+			ip.DenyIpsOrCidrs = stored.DenyIpsOrCidrs
+		}
+		c.IpAccessControl = ip
 	}
 	if s.RateLimiting != nil {
 		rl := &apiclient.RateLimitingConfig{Enabled: s.RateLimiting.Enabled}
@@ -221,6 +280,22 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 				lims = append(lims, lim)
 			}
 			rl.EndpointLimits = &lims
+		}
+		if lp := s.RateLimiting.LoginProtection; lp != nil {
+			cfg := &apiclient.LoginProtectionConfig{Enabled: lp.Enabled}
+			if lp.FormRPM != nil {
+				v := int(*lp.FormRPM)
+				cfg.FormRpm = &v
+			}
+			if lp.AuthorizationRPM != nil {
+				v := int(*lp.AuthorizationRPM)
+				cfg.AuthorizationRpm = &v
+			}
+			if lp.ExcludedRealms != nil {
+				realms := lp.ExcludedRealms
+				cfg.ExcludedRealms = &realms
+			}
+			rl.LoginProtection = cfg
 		}
 		c.RateLimiting = rl
 	}
@@ -308,11 +383,12 @@ func (c *Client) UpdateClusterSecurity(ctx context.Context, clusterID string, se
 	// Clear the sections this facade manages, then re-apply from the desired
 	// state. CAPTCHA is cleared only when managed (sec.CAPTCHA set); otherwise
 	// the server value is preserved.
+	stored := body.IpAccessControl
 	body.IpAccessControl, body.RateLimiting, body.Waf, body.GeoBlocking, body.BotManagement = nil, nil, nil, nil, nil
 	if sec.CAPTCHA != nil {
 		body.Captcha = nil
 	}
-	sec.applyToAPI(&body)
+	sec.applyToAPI(&body, stored)
 
 	resp, err := c.gen.UpdateClusterSecurityWithResponse(ctx, cid(clusterID), &apiclient.UpdateClusterSecurityParams{APIVersion: c.ver()}, apiclient.UpdateClusterSecurityJSONRequestBody(body))
 	if err != nil {

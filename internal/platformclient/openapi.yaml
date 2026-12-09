@@ -11913,11 +11913,13 @@ components:
       description: A page of MCP servers, ordered by ID.
     MemberRoleChange:
       type: object
-      required:
-        - role
       properties:
         role:
           $ref: '#/components/schemas/TeamRole'
+        projectId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: The project to limit the member to. It must be a project of this workspace. Leave it out to keep the member's limit as it is.
     MfaPolicy:
       type: object
       required:
@@ -12775,9 +12777,13 @@ components:
         - settings:read
         - settings:write
         - signing_keys:rotate
+        - members:read
+        - members:write
+        - members:manage_owners
       description: |-
         What an API key may do: read or write one kind of resource, or one of the two acts only an
-        Owner may grant. A write scope never includes `projects:delete` or `signing_keys:rotate`.
+        Owner may grant. A write scope never includes `projects:delete`, `signing_keys:rotate` or
+        `members:manage_owners`.
     SenderHealth:
       type: object
       required:
@@ -13937,6 +13943,10 @@ components:
           type: string
         role:
           $ref: '#/components/schemas/TeamRole'
+        projectId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: Set when the member is limited to one project; absent for a member of the whole workspace.
         joinedAt:
           type: string
           format: date-time

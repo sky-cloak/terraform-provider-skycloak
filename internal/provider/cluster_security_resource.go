@@ -10,7 +10,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -20,9 +23,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = (*clusterSecurityResource)(nil)
-	_ resource.ResourceWithConfigure   = (*clusterSecurityResource)(nil)
-	_ resource.ResourceWithImportState = (*clusterSecurityResource)(nil)
+	_ resource.Resource                   = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithConfigure      = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithImportState    = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*clusterSecurityResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*clusterSecurityResource)(nil)
 )
 
 type clusterSecurityResource struct {
@@ -46,10 +51,18 @@ type endpointLimitModel struct {
 }
 
 type rateLimitingModel struct {
-	Enabled        types.Bool           `tfsdk:"enabled"`
-	GlobalRPM      types.Int64          `tfsdk:"global_rpm"`
-	PerIPRPM       types.Int64          `tfsdk:"per_ip_rpm"`
-	EndpointLimits []endpointLimitModel `tfsdk:"endpoint_limits"`
+	Enabled         types.Bool            `tfsdk:"enabled"`
+	GlobalRPM       types.Int64           `tfsdk:"global_rpm"`
+	PerIPRPM        types.Int64           `tfsdk:"per_ip_rpm"`
+	EndpointLimits  []endpointLimitModel  `tfsdk:"endpoint_limits"`
+	LoginProtection *loginProtectionModel `tfsdk:"login_protection"`
+}
+
+type loginProtectionModel struct {
+	Enabled          types.Bool  `tfsdk:"enabled"`
+	FormRPM          types.Int64 `tfsdk:"form_rpm"`
+	AuthorizationRPM types.Int64 `tfsdk:"authorization_rpm"`
+	ExcludedRealms   types.Set   `tfsdk:"excluded_realms"`
 }
 
 type wafCategoriesModel struct {
@@ -103,14 +116,16 @@ type captchaModel struct {
 }
 
 type clusterSecurityModel struct {
-	ID              types.String        `tfsdk:"id"`
-	ClusterID       types.String        `tfsdk:"cluster_id"`
-	IPAccessControl []ipPathRuleModel   `tfsdk:"ip_access_control"`
-	RateLimiting    *rateLimitingModel  `tfsdk:"rate_limiting"`
-	WAF             *wafModel           `tfsdk:"waf"`
-	GeoBlocking     *geoBlockingModel   `tfsdk:"geo_blocking"`
-	BotManagement   *botManagementModel `tfsdk:"bot_management"`
-	CAPTCHA         *captchaModel       `tfsdk:"captcha"`
+	ID                     types.String        `tfsdk:"id"`
+	ClusterID              types.String        `tfsdk:"cluster_id"`
+	IPAccessControl        []ipPathRuleModel   `tfsdk:"ip_access_control"`
+	IPAccessControlEnabled types.Bool          `tfsdk:"ip_access_control_enabled"`
+	DenyIPsOrCIDRs         types.Set           `tfsdk:"deny_ips_or_cidrs"`
+	RateLimiting           *rateLimitingModel  `tfsdk:"rate_limiting"`
+	WAF                    *wafModel           `tfsdk:"waf"`
+	GeoBlocking            *geoBlockingModel   `tfsdk:"geo_blocking"`
+	BotManagement          *botManagementModel `tfsdk:"bot_management"`
+	CAPTCHA                *captchaModel       `tfsdk:"captcha"`
 }
 
 func (r *clusterSecurityResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -142,6 +157,18 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 					},
 				},
 			},
+			"ip_access_control_enabled": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				MarkdownDescription: "Whether IP access control is on. When it is off, the path rules and `deny_ips_or_cidrs` are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.",
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"deny_ips_or_cidrs": schema.SetAttribute{
+				Optional:            true,
+				ElementType:         types.StringType,
+				Validators:          []validator.Set{denyListEntries()},
+				MarkdownDescription: "IPv4 and IPv6 addresses and CIDRs blocked on every path of the cluster. It only applies while IP access control is on (see `ip_access_control_enabled`). The list is managed in full: a deny list stored outside Terraform is cleared on the next apply unless it is declared here, and removing the attribute clears it. At most 1000 entries. `0.0.0.0/0` and `::/0` are rejected, IPv4 CIDRs must be `/8` or narrower and IPv6 CIDRs `/32` or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form.",
+			},
 			"rate_limiting": schema.SingleNestedAttribute{
 				Optional:            true,
 				MarkdownDescription: "Request-rate ceilings.",
@@ -167,6 +194,34 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 									MarkdownDescription: "How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.",
 									Validators:          []validator.String{stringvalidator.OneOf("per_ip", "shared")},
 								},
+							},
+						},
+					},
+					"login_protection": schema.SingleNestedAttribute{
+						Optional:            true,
+						MarkdownDescription: "Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is.",
+						Attributes: map[string]schema.Attribute{
+							"enabled": schema.BoolAttribute{Required: true, MarkdownDescription: "Whether Login protection is enabled."},
+							"form_rpm": schema.Int64Attribute{
+								Optional:            true,
+								Computed:            true,
+								PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+								MarkdownDescription: "Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. The server default is `20`.",
+								Validators:          []validator.Int64{int64validator.AtLeast(1)},
+							},
+							"authorization_rpm": schema.Int64Attribute{
+								Optional:            true,
+								Computed:            true,
+								PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+								MarkdownDescription: "Requests per minute per client IP for the authorization endpoint. The server default is `120`.",
+								Validators:          []validator.Int64{int64validator.AtLeast(1)},
+							},
+							"excluded_realms": schema.SetAttribute{
+								Optional:            true,
+								Computed:            true,
+								ElementType:         types.StringType,
+								PlanModifiers:       []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
+								MarkdownDescription: "Names of realms that Login protection does not count.",
 							},
 						},
 					},
@@ -323,15 +378,16 @@ func (r *clusterSecurityResource) Update(ctx context.Context, req resource.Updat
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete clears the managed sections (resets to an empty security config,
-// preserving CAPTCHA).
+// Delete turns IP access control off and leaves the other stored settings in
+// place, including the stored deny list and CAPTCHA.
 func (r *clusterSecurityResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state clusterSecurityModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if _, err := r.client.UpdateClusterSecurity(ctx, state.ClusterID.ValueString(), &skycloak.ClusterSecurity{}); err != nil && !skycloak.IsNotFound(err) {
+	off := false
+	if _, err := r.client.UpdateClusterSecurity(ctx, state.ClusterID.ValueString(), &skycloak.ClusterSecurity{IPAccessControl: &skycloak.IPAccessControl{Enabled: &off}}); err != nil && !skycloak.IsNotFound(err) {
 		resp.Diagnostics.AddError("Unable to reset cluster security", err.Error())
 	}
 }
@@ -339,4 +395,47 @@ func (r *clusterSecurityResource) Delete(ctx context.Context, req resource.Delet
 func (r *clusterSecurityResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("cluster_id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID+"/security")...)
+}
+
+// ValidateConfig refuses path rules with IP access control turned off: the API
+// switches it on whenever path rules exist, so the apply would otherwise end in
+// a value the plan did not show.
+func (r *clusterSecurityResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var enabled types.Bool
+	var rules types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &enabled)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control"), &rules)...)
+	if resp.Diagnostics.HasError() || enabled.IsNull() || enabled.IsUnknown() || rules.IsNull() || rules.IsUnknown() {
+		return
+	}
+	if !enabled.ValueBool() && len(rules.Elements()) > 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("ip_access_control_enabled"),
+			"Path rules require IP access control to be on",
+			"ip_access_control_enabled is false while ip_access_control has path rules. Path rules require IP access control to be on: set ip_access_control_enabled to true or leave it out, or remove the path rules.")
+	}
+}
+
+// ModifyPlan plans IP access control as on when path rules are configured and
+// the switch is left unset, which is the state the API stores for them.
+func (r *clusterSecurityResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var enabled types.Bool
+	var rules types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &enabled)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("ip_access_control"), &rules)...)
+	if resp.Diagnostics.HasError() || !enabled.IsNull() || rules.IsNull() {
+		return
+	}
+	if rules.IsUnknown() {
+		// Whether the rules turn the switch on is not known yet, so the
+		// planned value cannot be the stored one.
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolUnknown())...)
+		return
+	}
+	if len(rules.Elements()) == 0 {
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolValue(true))...)
 }

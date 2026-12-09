@@ -58,27 +58,37 @@ const (
 
 // Defines values for Role.
 const (
-	Admin  Role = "admin"
-	Owner  Role = "owner"
-	Viewer Role = "viewer"
+	RoleAdmin  Role = "admin"
+	RoleOwner  Role = "owner"
+	RoleViewer Role = "viewer"
 )
 
 // Defines values for Scope.
 const (
-	AppsRead           Scope = "apps:read"
-	AppsWrite          Scope = "apps:write"
-	OrganizationsRead  Scope = "organizations:read"
-	OrganizationsWrite Scope = "organizations:write"
-	ProjectsDelete     Scope = "projects:delete"
-	ProjectsRead       Scope = "projects:read"
-	ProjectsWrite      Scope = "projects:write"
-	SettingsRead       Scope = "settings:read"
-	SettingsWrite      Scope = "settings:write"
-	SigningKeysRotate  Scope = "signing_keys:rotate"
-	UsersRead          Scope = "users:read"
-	UsersWrite         Scope = "users:write"
-	WorkspacesRead     Scope = "workspaces:read"
-	WorkspacesWrite    Scope = "workspaces:write"
+	AppsRead            Scope = "apps:read"
+	AppsWrite           Scope = "apps:write"
+	MembersManageOwners Scope = "members:manage_owners"
+	MembersRead         Scope = "members:read"
+	MembersWrite        Scope = "members:write"
+	OrganizationsRead   Scope = "organizations:read"
+	OrganizationsWrite  Scope = "organizations:write"
+	ProjectsDelete      Scope = "projects:delete"
+	ProjectsRead        Scope = "projects:read"
+	ProjectsWrite       Scope = "projects:write"
+	SettingsRead        Scope = "settings:read"
+	SettingsWrite       Scope = "settings:write"
+	SigningKeysRotate   Scope = "signing_keys:rotate"
+	UsersRead           Scope = "users:read"
+	UsersWrite          Scope = "users:write"
+	WorkspacesRead      Scope = "workspaces:read"
+	WorkspacesWrite     Scope = "workspaces:write"
+)
+
+// Defines values for TeamRole.
+const (
+	TeamRoleAdmin  TeamRole = "admin"
+	TeamRoleMember TeamRole = "member"
+	TeamRoleOwner  TeamRole = "owner"
 )
 
 // Defines values for WorkspaceStatus.
@@ -131,7 +141,8 @@ type ApiKeyScope struct {
 	OwnerOnly bool `json:"ownerOnly"`
 
 	// Scope What an API key may do: read or write one kind of resource, or one of the two acts only an
-	// Owner may grant. A write scope never includes `projects:delete` or `signing_keys:rotate`.
+	// Owner may grant. A write scope never includes `projects:delete`, `signing_keys:rotate` or
+	// `members:manage_owners`.
 	Scope Scope `json:"scope"`
 }
 
@@ -329,6 +340,15 @@ type GrantType string
 // Id A resource's identifier, assigned by the platform.
 type Id = openapi_types.UUID
 
+// MemberRoleChange defines model for MemberRoleChange.
+type MemberRoleChange struct {
+	// ProjectId The project to limit the member to. It must be a project of this workspace. Leave it out to keep the member's limit as it is.
+	ProjectId *Id `json:"projectId,omitempty"`
+
+	// Role The roles offered by workspace team settings.
+	Role *TeamRole `json:"role,omitempty"`
+}
+
 // Project A project: one isolated sign-in space with its own apps, users and settings, served at
 // `{name}.{region}.skycloakid.com`. That address is the project's token issuer and is
 // permanent, so its name and region never change.
@@ -398,8 +418,12 @@ type Region string
 type Role string
 
 // Scope What an API key may do: read or write one kind of resource, or one of the two acts only an
-// Owner may grant. A write scope never includes `projects:delete` or `signing_keys:rotate`.
+// Owner may grant. A write scope never includes `projects:delete`, `signing_keys:rotate` or
+// `members:manage_owners`.
 type Scope string
+
+// TeamRole The roles offered by workspace team settings.
+type TeamRole string
 
 // Workspace A customer workspace: the company that signs up. It owns its API keys and its projects, and
 // holds no end-user data.
@@ -418,6 +442,31 @@ type Workspace struct {
 	// call on it answers 403 with the code `workspace_suspended`, and the console shows a notice
 	// in place of its pages.
 	Status *WorkspaceStatus `json:"status,omitempty"`
+}
+
+// WorkspaceMember A person who has joined the workspace, not an end user of a project.
+type WorkspaceMember struct {
+	Email string `json:"email"`
+
+	// Id A resource's identifier, assigned by the platform.
+	Id       Id        `json:"id"`
+	JoinedAt time.Time `json:"joinedAt"`
+	Name     string    `json:"name"`
+
+	// ProjectId Set when the member is limited to one project; absent for a member of the whole workspace.
+	ProjectId *Id `json:"projectId,omitempty"`
+
+	// Role The roles offered by workspace team settings.
+	Role TeamRole `json:"role"`
+}
+
+// WorkspaceMemberPage A page of a list. Pass `nextCursor` back as `cursor` to read the next page.
+type WorkspaceMemberPage struct {
+	// Items The items on this page, oldest first.
+	Items []WorkspaceMember `json:"items"`
+
+	// NextCursor Set when more items follow; absent on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // WorkspacePage A page of a list. Pass `nextCursor` back as `cursor` to read the next page.
@@ -456,6 +505,15 @@ type ApiKeysListParams struct {
 	Cursor *PageParametersCursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// MembersListParams defines parameters for MembersList.
+type MembersListParams struct {
+	// Limit The most items to return.
+	Limit *PageParametersLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The `nextCursor` of the previous page; absent for the first page.
+	Cursor *PageParametersCursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
 // ProjectsListParams defines parameters for ProjectsList.
 type ProjectsListParams struct {
 	// Environment Only the projects with this environment.
@@ -482,6 +540,9 @@ type AppsListParams struct {
 
 // ApiKeysCreateJSONRequestBody defines body for ApiKeysCreate for application/json ContentType.
 type ApiKeysCreateJSONRequestBody = ApiKey
+
+// MembersUpdateJSONRequestBody defines body for MembersUpdate for application/json ContentType.
+type MembersUpdateJSONRequestBody = MemberRoleChange
 
 // ProjectsCreateJSONRequestBody defines body for ProjectsCreate for application/json ContentType.
 type ProjectsCreateJSONRequestBody = Project
@@ -593,6 +654,17 @@ type ClientInterface interface {
 
 	// ApiKeysRotate request
 	ApiKeysRotate(ctx context.Context, workspaceId Id, apiKeyId Id, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// MembersList request
+	MembersList(ctx context.Context, workspaceId Id, params *MembersListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// MembersRemove request
+	MembersRemove(ctx context.Context, workspaceId Id, memberId Id, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// MembersUpdateWithBody request with any body
+	MembersUpdateWithBody(ctx context.Context, workspaceId Id, memberId Id, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	MembersUpdate(ctx context.Context, workspaceId Id, memberId Id, body MembersUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ProjectsList request
 	ProjectsList(ctx context.Context, workspaceId Id, params *ProjectsListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -734,6 +806,54 @@ func (c *Client) ApiKeysRead(ctx context.Context, workspaceId Id, apiKeyId Id, r
 
 func (c *Client) ApiKeysRotate(ctx context.Context, workspaceId Id, apiKeyId Id, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewApiKeysRotateRequest(c.Server, workspaceId, apiKeyId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MembersList(ctx context.Context, workspaceId Id, params *MembersListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMembersListRequest(c.Server, workspaceId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MembersRemove(ctx context.Context, workspaceId Id, memberId Id, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMembersRemoveRequest(c.Server, workspaceId, memberId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MembersUpdateWithBody(ctx context.Context, workspaceId Id, memberId Id, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMembersUpdateRequestWithBody(c.Server, workspaceId, memberId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MembersUpdate(ctx context.Context, workspaceId Id, memberId Id, body MembersUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMembersUpdateRequest(c.Server, workspaceId, memberId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -1295,6 +1415,173 @@ func NewApiKeysRotateRequest(server string, workspaceId Id, apiKeyId Id) (*http.
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewMembersListRequest generates requests for MembersList
+func NewMembersListRequest(server string, workspaceId Id, params *MembersListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "workspaceId", runtime.ParamLocationPath, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/workspaces/%s/members", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", false, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", false, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewMembersRemoveRequest generates requests for MembersRemove
+func NewMembersRemoveRequest(server string, workspaceId Id, memberId Id) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "workspaceId", runtime.ParamLocationPath, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "memberId", runtime.ParamLocationPath, memberId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/workspaces/%s/members/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewMembersUpdateRequest calls the generic MembersUpdate builder with application/json body
+func NewMembersUpdateRequest(server string, workspaceId Id, memberId Id, body MembersUpdateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewMembersUpdateRequestWithBody(server, workspaceId, memberId, "application/json", bodyReader)
+}
+
+// NewMembersUpdateRequestWithBody generates requests for MembersUpdate with any type of body
+func NewMembersUpdateRequestWithBody(server string, workspaceId Id, memberId Id, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "workspaceId", runtime.ParamLocationPath, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "memberId", runtime.ParamLocationPath, memberId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/workspaces/%s/members/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -1993,6 +2280,17 @@ type ClientWithResponsesInterface interface {
 	// ApiKeysRotateWithResponse request
 	ApiKeysRotateWithResponse(ctx context.Context, workspaceId Id, apiKeyId Id, reqEditors ...RequestEditorFn) (*ApiKeysRotateResponse, error)
 
+	// MembersListWithResponse request
+	MembersListWithResponse(ctx context.Context, workspaceId Id, params *MembersListParams, reqEditors ...RequestEditorFn) (*MembersListResponse, error)
+
+	// MembersRemoveWithResponse request
+	MembersRemoveWithResponse(ctx context.Context, workspaceId Id, memberId Id, reqEditors ...RequestEditorFn) (*MembersRemoveResponse, error)
+
+	// MembersUpdateWithBodyWithResponse request with any body
+	MembersUpdateWithBodyWithResponse(ctx context.Context, workspaceId Id, memberId Id, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MembersUpdateResponse, error)
+
+	MembersUpdateWithResponse(ctx context.Context, workspaceId Id, memberId Id, body MembersUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*MembersUpdateResponse, error)
+
 	// ProjectsListWithResponse request
 	ProjectsListWithResponse(ctx context.Context, workspaceId Id, params *ProjectsListParams, reqEditors ...RequestEditorFn) (*ProjectsListResponse, error)
 
@@ -2244,6 +2542,88 @@ func (r ApiKeysRotateResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ApiKeysRotateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type MembersListResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *WorkspaceMemberPage
+	ApplicationproblemJSON400 *Error
+	ApplicationproblemJSON401 *Error
+	ApplicationproblemJSON403 *Error
+	ApplicationproblemJSON404 *Error
+	ApplicationproblemJSON429 *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r MembersListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MembersListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type MembersRemoveResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	ApplicationproblemJSON400 *Error
+	ApplicationproblemJSON401 *Error
+	ApplicationproblemJSON403 *Error
+	ApplicationproblemJSON404 *Error
+	ApplicationproblemJSON409 *Error
+	ApplicationproblemJSON429 *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r MembersRemoveResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MembersRemoveResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type MembersUpdateResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *WorkspaceMember
+	ApplicationproblemJSON400 *Error
+	ApplicationproblemJSON401 *Error
+	ApplicationproblemJSON403 *Error
+	ApplicationproblemJSON404 *Error
+	ApplicationproblemJSON409 *Error
+	ApplicationproblemJSON429 *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r MembersUpdateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MembersUpdateResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -2625,6 +3005,41 @@ func (c *ClientWithResponses) ApiKeysRotateWithResponse(ctx context.Context, wor
 		return nil, err
 	}
 	return ParseApiKeysRotateResponse(rsp)
+}
+
+// MembersListWithResponse request returning *MembersListResponse
+func (c *ClientWithResponses) MembersListWithResponse(ctx context.Context, workspaceId Id, params *MembersListParams, reqEditors ...RequestEditorFn) (*MembersListResponse, error) {
+	rsp, err := c.MembersList(ctx, workspaceId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMembersListResponse(rsp)
+}
+
+// MembersRemoveWithResponse request returning *MembersRemoveResponse
+func (c *ClientWithResponses) MembersRemoveWithResponse(ctx context.Context, workspaceId Id, memberId Id, reqEditors ...RequestEditorFn) (*MembersRemoveResponse, error) {
+	rsp, err := c.MembersRemove(ctx, workspaceId, memberId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMembersRemoveResponse(rsp)
+}
+
+// MembersUpdateWithBodyWithResponse request with arbitrary body returning *MembersUpdateResponse
+func (c *ClientWithResponses) MembersUpdateWithBodyWithResponse(ctx context.Context, workspaceId Id, memberId Id, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MembersUpdateResponse, error) {
+	rsp, err := c.MembersUpdateWithBody(ctx, workspaceId, memberId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMembersUpdateResponse(rsp)
+}
+
+func (c *ClientWithResponses) MembersUpdateWithResponse(ctx context.Context, workspaceId Id, memberId Id, body MembersUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*MembersUpdateResponse, error) {
+	rsp, err := c.MembersUpdate(ctx, workspaceId, memberId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMembersUpdateResponse(rsp)
 }
 
 // ProjectsListWithResponse request returning *ProjectsListResponse
@@ -3226,6 +3641,196 @@ func ParseApiKeysRotateResponse(rsp *http.Response) (*ApiKeysRotateResponse, err
 			return nil, err
 		}
 		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMembersListResponse parses an HTTP response from a MembersListWithResponse call
+func ParseMembersListResponse(rsp *http.Response) (*MembersListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MembersListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WorkspaceMemberPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMembersRemoveResponse parses an HTTP response from a MembersRemoveWithResponse call
+func ParseMembersRemoveResponse(rsp *http.Response) (*MembersRemoveResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MembersRemoveResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMembersUpdateResponse parses an HTTP response from a MembersUpdateWithResponse call
+func ParseMembersUpdateResponse(rsp *http.Response) (*MembersUpdateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MembersUpdateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WorkspaceMember
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest Error
