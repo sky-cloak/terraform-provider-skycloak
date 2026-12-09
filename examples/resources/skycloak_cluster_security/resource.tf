@@ -1,6 +1,11 @@
 resource "skycloak_cluster_security" "production" {
   cluster_id = skycloak_cluster.production.id
 
+  # Turns the path rules below on. Leave it out to keep the stored value; path
+  # rules with it left out turn it on, and `false` with path rules is rejected
+  # at plan time.
+  ip_access_control_enabled = true
+
   # Lock the admin console down to the office network.
   ip_access_control = [
     {
@@ -9,6 +14,12 @@ resource "skycloak_cluster_security" "production" {
       allowed_cidrs = ["203.0.113.0/24"]
     },
   ]
+
+  # Addresses blocked on every path. The list only applies while
+  # ip_access_control_enabled is true. It is managed in full: a deny list stored
+  # outside Terraform is cleared on the next apply unless it is declared here,
+  # and removing the attribute clears it.
+  deny_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
 
   rate_limiting = {
     enabled    = true
@@ -22,6 +33,13 @@ resource "skycloak_cluster_security" "production" {
         scope = "per_ip"
       },
     ]
+
+    login_protection = {
+      enabled           = true
+      form_rpm          = 20
+      authorization_rpm = 120
+      excluded_realms   = ["internal"]
+    }
   }
 
   waf = {
