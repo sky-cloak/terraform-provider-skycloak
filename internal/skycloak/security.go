@@ -41,8 +41,9 @@ type IPAccessControl struct {
 	// explicitly rather than left out.
 	Enabled   *bool
 	PathRules []IPPathRule
-	// DenyIPsOrCIDRs is the list blocked on every path. It is read back but not
-	// written from here: an update sends the stored list unchanged.
+	// DenyIPsOrCIDRs is the list blocked on every path. On update a nil value
+	// keeps the stored list; a non-nil value replaces it, and an empty one
+	// clears it.
 	DenyIPsOrCIDRs []string
 }
 
@@ -224,7 +225,10 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig, stored 
 			enabled = true
 		}
 		ip.Enabled = &enabled
-		if stored != nil {
+		if desired.DenyIPsOrCIDRs != nil {
+			deny := desired.DenyIPsOrCIDRs
+			ip.DenyIpsOrCidrs = &deny
+		} else if stored != nil {
 			ip.DenyIpsOrCidrs = stored.DenyIpsOrCidrs
 		}
 		c.IpAccessControl = ip

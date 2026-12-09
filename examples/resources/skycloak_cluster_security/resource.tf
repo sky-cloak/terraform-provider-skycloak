@@ -15,6 +15,12 @@ resource "skycloak_cluster_security" "production" {
     },
   ]
 
+  # Addresses blocked on every path. The list only applies while
+  # ip_access_control_enabled is true. It is managed in full: a deny list stored
+  # outside Terraform is cleared on the next apply unless it is declared here,
+  # and removing the attribute clears it.
+  deny_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
+
   rate_limiting = {
     enabled    = true
     global_rpm = 60000

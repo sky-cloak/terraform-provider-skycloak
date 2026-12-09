@@ -30,6 +30,12 @@ resource "skycloak_cluster_security" "production" {
     },
   ]
 
+  # Addresses blocked on every path. The list only applies while
+  # ip_access_control_enabled is true. It is managed in full: a deny list stored
+  # outside Terraform is cleared on the next apply unless it is declared here,
+  # and removing the attribute clears it.
+  deny_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
+
   rate_limiting = {
     enabled    = true
     global_rpm = 60000
@@ -79,9 +85,10 @@ resource "skycloak_cluster_security" "production" {
 
 - `bot_management` (Attributes) Bot detection and challenges. (see [below for nested schema](#nestedatt--bot_management))
 - `captcha` (Attributes) Login-flow CAPTCHA challenges. Omit to leave the server's CAPTCHA settings unmanaged. (see [below for nested schema](#nestedatt--captcha))
+- `deny_ips_or_cidrs` (Set of String) IPv4 and IPv6 addresses and CIDRs blocked on every path of the cluster. It only applies while IP access control is on (see `ip_access_control_enabled`). The list is managed in full: a deny list stored outside Terraform is cleared on the next apply unless it is declared here, and removing the attribute clears it. At most 1000 entries. `0.0.0.0/0` and `::/0` are rejected, IPv4 CIDRs must be `/8` or narrower and IPv6 CIDRs `/32` or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form.
 - `geo_blocking` (Attributes) Country-based access control. (see [below for nested schema](#nestedatt--geo_blocking))
 - `ip_access_control` (Attributes List) Per-path IP allow rules. (see [below for nested schema](#nestedatt--ip_access_control))
-- `ip_access_control_enabled` (Boolean) Whether IP access control is on. When it is off, the path rules and the cluster deny list are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.
+- `ip_access_control_enabled` (Boolean) Whether IP access control is on. When it is off, the path rules and `deny_ips_or_cidrs` are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.
 - `rate_limiting` (Attributes) Request-rate ceilings. (see [below for nested schema](#nestedatt--rate_limiting))
 - `waf` (Attributes) Web application firewall. (see [below for nested schema](#nestedatt--waf))
 
