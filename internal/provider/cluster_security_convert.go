@@ -222,11 +222,13 @@ func perIPRPMToModel(v *int64, prior *rateLimitingModel) types.Int64 {
 }
 
 // loginProtectionToModel maps the Login protection block read from the API.
-// The block is only reflected into state when the configuration manages it, so
-// a stored setting the configuration omits never surfaces as drift. Limits the
+// When state already holds rate limiting, the block is only reflected into
+// state if the configuration manages it, so a stored setting the configuration
+// omits never surfaces as drift. With no prior rate limiting (an import) the
+// stored block is read in full. Limits the
 // server leaves out stay null.
 func loginProtectionToModel(ctx context.Context, lp *skycloak.LoginProtection, prior *rateLimitingModel, diags *diag.Diagnostics) *loginProtectionModel {
-	if lp == nil || prior == nil || prior.LoginProtection == nil {
+	if lp == nil || (prior != nil && prior.LoginProtection == nil) {
 		return nil
 	}
 	out := &loginProtectionModel{Enabled: types.BoolValue(lp.Enabled), FormRPM: types.Int64Null(), AuthorizationRPM: types.Int64Null()}
@@ -236,7 +238,10 @@ func loginProtectionToModel(ctx context.Context, lp *skycloak.LoginProtection, p
 	if lp.AuthorizationRPM != nil {
 		out.AuthorizationRPM = types.Int64Value(*lp.AuthorizationRPM)
 	}
-	prev := prior.LoginProtection.ExcludedRealms
+	prev := types.SetNull(types.StringType)
+	if prior != nil {
+		prev = prior.LoginProtection.ExcludedRealms
+	}
 	switch {
 	case len(lp.ExcludedRealms) > 0:
 		v, d := types.SetValueFrom(ctx, types.StringType, lp.ExcludedRealms)

@@ -11,7 +11,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -203,18 +205,22 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 							"form_rpm": schema.Int64Attribute{
 								Optional:            true,
 								Computed:            true,
+								PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 								MarkdownDescription: "Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. The server default is `20`.",
 								Validators:          []validator.Int64{int64validator.AtLeast(1)},
 							},
 							"authorization_rpm": schema.Int64Attribute{
 								Optional:            true,
 								Computed:            true,
+								PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 								MarkdownDescription: "Requests per minute per client IP for the authorization endpoint. The server default is `120`.",
 								Validators:          []validator.Int64{int64validator.AtLeast(1)},
 							},
 							"excluded_realms": schema.SetAttribute{
 								Optional:            true,
+								Computed:            true,
 								ElementType:         types.StringType,
+								PlanModifiers:       []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
 								MarkdownDescription: "Names of realms that Login protection does not count.",
 							},
 						},
