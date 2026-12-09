@@ -263,6 +263,7 @@ Optional:
 - `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
 - `paths` (List of String) Restrict the exclusion to these paths.
 
+
 <a id="nestedatt--waf--target_exclusions"></a>
 ### Nested Schema for `waf.target_exclusions`
 
