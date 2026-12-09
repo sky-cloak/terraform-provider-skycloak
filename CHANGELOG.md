@@ -45,8 +45,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.5.0] - 2026-09-04
 
 ### Added
-- `skycloak_workspace_member` resource for the Platform API. It takes `workspace_id`, `email`, `role` (`owner`, `admin` or `member`) and an optional `project_id`, and exposes `id`, `name` and `joined_at`. The person must already be a member of the workspace: creating the resource for any other email fails and asks for an invitation in the console first. For an email that is a member, it adopts that member and sets the declared role and project limit. A role or project limit changed outside Terraform shows on the next plan and is set back on apply. The API cannot lift a project limit, so removing `project_id` from a limited member fails with an explanation. Destroying the resource removes the member; a refusal for a missing scope or for the last owner is shown as an error. `terraform import` takes `<workspace_id>/<email>`. The Platform API key needs the `members:read` and `members:write` scopes, and `members:manage_owners` to make or change an owner.
-- The Platform client has calls to list, update and remove workspace members, and the Platform API spec holds the three member scopes.
 - `skycloak_cluster_versions`: new `version_details` attribute exposing, per version, whether it is still `active` (offered for new clusters and upgrades), whether it `is_major_change`, and its `breaking_change_count`.
 
 ### Changed
@@ -55,8 +53,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.4.0] - 2026-07-27
 
 ### Added
-- `skycloak_workspace_member` resource for the Platform API. It takes `workspace_id`, `email`, `role` (`owner`, `admin` or `member`) and an optional `project_id`, and exposes `id`, `name` and `joined_at`. The person must already be a member of the workspace: creating the resource for any other email fails and asks for an invitation in the console first. For an email that is a member, it adopts that member and sets the declared role and project limit. A role or project limit changed outside Terraform shows on the next plan and is set back on apply. The API cannot lift a project limit, so removing `project_id` from a limited member fails with an explanation. Destroying the resource removes the member; a refusal for a missing scope or for the last owner is shown as an error. `terraform import` takes `<workspace_id>/<email>`. The Platform API key needs the `members:read` and `members:write` scopes, and `members:manage_owners` to make or change an owner.
-- The Platform client has calls to list, update and remove workspace members, and the Platform API spec holds the three member scopes.
 - `skycloak_realm_export`: exports a single realm (configuration, users, and credentials) as an encrypted archive and waits for the job to finish. The archive expires 24 hours after completion.
 - `skycloak_realm_import`: imports a realm into a cluster, either by uploading a local artifact through a presigned URL (`source_kind = "upload"`) or from a stored realm export (`source_kind = "stored"`).
 
@@ -87,8 +83,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.3.0] - 2026-07-03
 
 ### Added
-- `skycloak_workspace_member` resource for the Platform API. It takes `workspace_id`, `email`, `role` (`owner`, `admin` or `member`) and an optional `project_id`, and exposes `id`, `name` and `joined_at`. The person must already be a member of the workspace: creating the resource for any other email fails and asks for an invitation in the console first. For an email that is a member, it adopts that member and sets the declared role and project limit. A role or project limit changed outside Terraform shows on the next plan and is set back on apply. The API cannot lift a project limit, so removing `project_id` from a limited member fails with an explanation. Destroying the resource removes the member; a refusal for a missing scope or for the last owner is shown as an error. `terraform import` takes `<workspace_id>/<email>`. The Platform API key needs the `members:read` and `members:write` scopes, and `members:manage_owners` to make or change an owner.
-- The Platform client has calls to list, update and remove workspace members, and the Platform API spec holds the three member scopes.
 - `skycloak_siem_destination` resource: SIEM forwarding to syslog, S3, or HTTP collectors, with source/batch tuning and write-only credentials. Plus `skycloak_siem_destination` and `skycloak_siem_destinations` data sources.
 - `skycloak_webhook_subscription` resource: webhook deliveries with per-subscription event types, optional cluster/realm scoping, and write-only `signing_secret`/`authorization_header`. Plus `skycloak_webhook_subscriptions` and `skycloak_webhook_event_types` data sources.
 - `skycloak_cluster_maintenance_window` resource: the cluster's own upgrade/maintenance window. Destroy reverts the cluster to the workspace default window.
@@ -114,8 +108,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.2.0] - 2026-05-26
 
 ### Added
-- `skycloak_workspace_member` resource for the Platform API. It takes `workspace_id`, `email`, `role` (`owner`, `admin` or `member`) and an optional `project_id`, and exposes `id`, `name` and `joined_at`. The person must already be a member of the workspace: creating the resource for any other email fails and asks for an invitation in the console first. For an email that is a member, it adopts that member and sets the declared role and project limit. A role or project limit changed outside Terraform shows on the next plan and is set back on apply. The API cannot lift a project limit, so removing `project_id` from a limited member fails with an explanation. Destroying the resource removes the member; a refusal for a missing scope or for the last owner is shown as an error. `terraform import` takes `<workspace_id>/<email>`. The Platform API key needs the `members:read` and `members:write` scopes, and `members:manage_owners` to make or change an owner.
-- The Platform client has calls to list, update and remove workspace members, and the Platform API spec holds the three member scopes.
 - `skycloak_domain` and `skycloak_domain_route` resources (custom domains + realm routing; `dns_records` surfaced for verification).
 - `skycloak_login_branding` and `skycloak_email_branding` resources (per-realm branding: colors, logos, footer, plus nested `internationalization` and `sso` blocks).
 - `skycloak_theme_assignment` (realm-level theme per Keycloak theme type) and `skycloak_client_theme_assignment` (per-client login theme) resources.
@@ -132,8 +124,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.1.0] - 2026-05-25
 
 ### Added
-- `skycloak_workspace_member` resource for the Platform API. It takes `workspace_id`, `email`, `role` (`owner`, `admin` or `member`) and an optional `project_id`, and exposes `id`, `name` and `joined_at`. The person must already be a member of the workspace: creating the resource for any other email fails and asks for an invitation in the console first. For an email that is a member, it adopts that member and sets the declared role and project limit. A role or project limit changed outside Terraform shows on the next plan and is set back on apply. The API cannot lift a project limit, so removing `project_id` from a limited member fails with an explanation. Destroying the resource removes the member; a refusal for a missing scope or for the last owner is shown as an error. `terraform import` takes `<workspace_id>/<email>`. The Platform API key needs the `members:read` and `members:write` scopes, and `members:manage_owners` to make or change an owner.
-- The Platform client has calls to list, update and remove workspace members, and the Platform API spec holds the three member scopes.
 - Provider configuration: `endpoint`, `api_key` (sensitive), `api_version`, with environment-variable fallbacks.
 - Resources: `skycloak_cluster` (async create + import), `skycloak_realm`, `skycloak_application`, `skycloak_identity_provider`, `skycloak_smtp`.
 - Data sources: `skycloak_cluster`, `skycloak_cluster_locations`, `skycloak_cluster_types`, `skycloak_cluster_features`.

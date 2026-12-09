@@ -19,9 +19,11 @@ import (
 )
 
 var (
-	_ resource.Resource                = (*workspaceMemberResource)(nil)
-	_ resource.ResourceWithConfigure   = (*workspaceMemberResource)(nil)
-	_ resource.ResourceWithImportState = (*workspaceMemberResource)(nil)
+	_ resource.Resource                   = (*workspaceMemberResource)(nil)
+	_ resource.ResourceWithConfigure      = (*workspaceMemberResource)(nil)
+	_ resource.ResourceWithImportState    = (*workspaceMemberResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*workspaceMemberResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*workspaceMemberResource)(nil)
 )
 
 type workspaceMemberResource struct{ client *skycloak.PlatformClient }
@@ -79,8 +81,11 @@ func (r *workspaceMemberResource) Schema(_ context.Context, _ resource.SchemaReq
 			"email": schema.StringAttribute{
 				Required:            true,
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(3)},
-				MarkdownDescription: "The member's email address. It is matched without regard to case. Changing it replaces the resource.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				MarkdownDescription: "The member's email address. It is matched without regard to case. Changing it to another address replaces the resource.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
+					func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+						resp.RequiresReplace = !strings.EqualFold(req.StateValue.ValueString(), req.PlanValue.ValueString())
+					}, "Replaces the resource when the email is a different address.", "Replaces the resource when the email is a different address.")},
 			},
 			"role": schema.StringAttribute{
 				Required: true,
@@ -93,7 +98,8 @@ func (r *workspaceMemberResource) Schema(_ context.Context, _ resource.SchemaReq
 				Validators: []validator.String{stringvalidator.RegexMatches(uuidPattern,
 					"must be a project ID (UUID in lower case)")},
 				MarkdownDescription: "Limits the member to this one project of the workspace. Left out, the member is not limited. " +
-					"An owner cannot be limited, and the API has no call to lift a limit once it is set.",
+					"An owner cannot be limited, and the API has no call to lift a limit once it is set: " +
+					"if a limit was added outside Terraform to a member declared without `project_id`, the plan fails and the limit must be removed in the console.",
 			},
 			"name": schema.StringAttribute{
 				Computed:            true,
@@ -105,6 +111,39 @@ func (r *workspaceMemberResource) Schema(_ context.Context, _ resource.SchemaReq
 				PlanModifiers:       useState,
 			},
 		},
+	}
+}
+
+// ValidateConfig refuses an owner with a project limit.
+func (r *workspaceMemberResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var role, project types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("role"), &role)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("project_id"), &project)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if role.ValueString() == skycloak.MemberRoleOwner && !project.IsNull() && !project.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(path.Root("project_id"), "An owner cannot be limited to a project",
+			"Remove project_id, or give the member the admin or member role.")
+	}
+}
+
+// ModifyPlan fails a plan that would have to lift a project limit, which the
+// API cannot do, instead of failing in the middle of the apply.
+func (r *workspaceMemberResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var state, plan workspaceMemberModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.ProjectID.IsNull() && state.ProjectID.ValueString() != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("project_id"), "Unable to lift the project limit",
+			fmt.Sprintf("the member is limited to project %s and the API cannot lift a limit; "+
+				"set project_id to that project, or remove the limit in the console", state.ProjectID.ValueString()))
 	}
 }
 
@@ -203,9 +242,16 @@ func (r *workspaceMemberResource) Update(ctx context.Context, req resource.Updat
 		return
 	}
 	ws := plan.WorkspaceID.ValueString()
-	// The state was refreshed before the plan, so it holds the member's current values.
-	current := &skycloak.WorkspaceMember{
-		ID: state.ID.ValueString(), Role: state.Role.ValueString(), ProjectID: state.ProjectID.ValueString(),
+	// Read the member again: the plan may be older than the member.
+	current, err := r.client.FindWorkspaceMember(ctx, ws, plan.Email.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read workspace members", memberErrorDetail(err))
+		return
+	}
+	if current == nil {
+		resp.Diagnostics.AddError("Not a member of the workspace",
+			fmt.Sprintf("%s is no longer a member of workspace %s. Refresh and plan again.", plan.Email.ValueString(), ws))
+		return
 	}
 	in, changed, err := memberChange(current, &plan)
 	if err != nil {
@@ -218,10 +264,9 @@ func (r *workspaceMemberResource) Update(ctx context.Context, req resource.Updat
 			resp.Diagnostics.AddError("Unable to update workspace member", memberErrorDetail(err))
 			return
 		}
-		applyWorkspaceMember(member, &plan)
-	} else {
-		plan.Name, plan.JoinedAt, plan.ID = state.Name, state.JoinedAt, state.ID
+		current = member
 	}
+	applyWorkspaceMember(current, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

@@ -10,7 +10,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -246,6 +249,7 @@ func TestWorkspaceMemberReadShowsDriftAndUpdateSetsItBack(t *testing.T) {
 
 func TestWorkspaceMemberUpdateRefusesToLiftALimit(t *testing.T) {
 	api := newFakeMemberAPI()
+	api.members[memberTestID]["projectId"] = memberTestProject
 	r, sch := memberTestSetup(t, api)
 	state := stateModel("member", memberTestProject)
 	ur := &resource.UpdateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, state)}}
@@ -339,6 +343,123 @@ func TestWorkspaceMemberChangesThatReplace(t *testing.T) {
 	for _, name := range []string{"role", "project_id"} {
 		if hasRequiresReplace(t, resp.Schema.Attributes[name], name) {
 			t.Errorf("%s must update in place", name)
+		}
+	}
+}
+
+func TestWorkspaceMemberEmailCaseDoesNotReplace(t *testing.T) {
+	r := &workspaceMemberResource{}
+	var sch resource.SchemaResponse
+	r.Schema(context.Background(), resource.SchemaRequest{}, &sch)
+	attr := sch.Schema.Attributes["email"].(rschema.StringAttribute)
+	replaces := func(state, plan string) bool {
+		req := planmodifier.StringRequest{Path: path.Root("email"),
+			State: tfsdk.State{Raw: tftypes.NewValue(tftypes.String, state)}, Plan: tfsdk.Plan{Raw: tftypes.NewValue(tftypes.String, plan)}, StateValue: types.StringValue(state),
+			PlanValue: types.StringValue(plan), ConfigValue: types.StringValue(plan)}
+		resp := &planmodifier.StringResponse{PlanValue: req.PlanValue}
+		for _, m := range attr.PlanModifiers {
+			m.PlanModifyString(context.Background(), req, resp)
+		}
+		return resp.RequiresReplace
+	}
+	if replaces("Ada@Example.com", "ada@example.com") {
+		t.Error("an email that differs only in case must not replace the resource")
+	}
+	if !replaces("ada@example.com", "grace@example.com") {
+		t.Error("another address must replace the resource")
+	}
+}
+
+func TestWorkspaceMemberImportThenUpdateKeepsConfiguredCase(t *testing.T) {
+	api := newFakeMemberAPI()
+	r, sch := memberTestSetup(t, api)
+	imported := stateModel("admin", "")
+	imported.Email = types.StringValue("ADA@example.com")
+	plan := stateModel("member", "")
+	ur := &resource.UpdateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, imported)}}
+	r.Update(context.Background(), resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, plan)},
+		State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, imported)},
+	}, ur)
+	if ur.Diagnostics.HasError() {
+		t.Fatalf("diagnostics: %v", ur.Diagnostics)
+	}
+	var got workspaceMemberModel
+	ur.State.Get(context.Background(), &got)
+	if got.Email.ValueString() != "ada@example.com" {
+		t.Errorf("email = %q", got.Email.ValueString())
+	}
+}
+
+func TestWorkspaceMemberValidateConfigRefusesALimitedOwner(t *testing.T) {
+	r, sch := memberTestSetup(t, newFakeMemberAPI())
+	for role, wantErr := range map[string]bool{"owner": true, "admin": false} {
+		resp := &resource.ValidateConfigResponse{}
+		cfg := planModel("ada@example.com", role, memberTestProject)
+		r.ValidateConfig(context.Background(), resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: sch.Schema, Raw: memberValue(sch, cfg)}}, resp)
+		if resp.Diagnostics.HasError() != wantErr {
+			t.Errorf("role %s: diagnostics %v", role, resp.Diagnostics)
+		}
+	}
+}
+
+func TestWorkspaceMemberModifyPlanRefusesToLiftALimit(t *testing.T) {
+	r, sch := memberTestSetup(t, newFakeMemberAPI())
+	state := stateModel("member", memberTestProject)
+	for project, wantErr := range map[string]bool{"": true, memberTestProject: false} {
+		resp := &resource.ModifyPlanResponse{}
+		r.ModifyPlan(context.Background(), resource.ModifyPlanRequest{
+			State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, state)},
+			Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, stateModel("member", project))},
+		}, resp)
+		if resp.Diagnostics.HasError() != wantErr {
+			t.Errorf("project %q: diagnostics %v", project, resp.Diagnostics)
+		}
+	}
+}
+
+func TestWorkspaceMemberUpdateReadsTheMemberFirst(t *testing.T) {
+	api := newFakeMemberAPI()
+	api.members[memberTestID]["role"] = "admin"
+	r, sch := memberTestSetup(t, api)
+	// The state is stale: it still says member, but the member is an admin already.
+	stale := stateModel("member", "")
+	ur := &resource.UpdateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, stale)}}
+	r.Update(context.Background(), resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, stateModel("admin", ""))},
+		State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, stale)},
+	}, ur)
+	if ur.Diagnostics.HasError() || len(api.patches) != 0 {
+		t.Errorf("diagnostics: %v, patches = %v", ur.Diagnostics, api.patches)
+	}
+}
+
+func TestWorkspaceMemberChangeExplainsARefusal(t *testing.T) {
+	for status, want := range map[int]string{
+		http.StatusForbidden: "members:write",
+		http.StatusConflict:  "last owner",
+	} {
+		// Create adopts the member and changes its role.
+		api := newFakeMemberAPI()
+		api.refuse = status
+		r, sch := memberTestSetup(t, api)
+		resp, _ := createMember(t, r, sch, planModel("ada@example.com", "admin", ""))
+		if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), want) {
+			t.Errorf("create, status %d: diagnostics %v, want %q", status, resp.Diagnostics, want)
+		}
+
+		// Update changes the role in place.
+		api = newFakeMemberAPI()
+		api.refuse = status
+		r, sch = memberTestSetup(t, api)
+		state := stateModel("member", "")
+		ur := &resource.UpdateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, state)}}
+		r.Update(context.Background(), resource.UpdateRequest{
+			Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, stateModel("admin", ""))},
+			State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, state)},
+		}, ur)
+		if !ur.Diagnostics.HasError() || !strings.Contains(ur.Diagnostics.Errors()[0].Detail(), want) {
+			t.Errorf("update, status %d: diagnostics %v, want %q", status, ur.Diagnostics, want)
 		}
 	}
 }

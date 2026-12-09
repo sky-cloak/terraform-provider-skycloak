@@ -39,13 +39,13 @@ resource "skycloak_workspace_member" "contractor" {
 
 ### Required
 
-- `email` (String) The member's email address. It is matched without regard to case. Changing it replaces the resource.
+- `email` (String) The member's email address. It is matched without regard to case. Changing it to another address replaces the resource.
 - `role` (String) The member's role: `owner`, `admin` or `member`. The last owner of a workspace cannot be changed.
 - `workspace_id` (String) ID of the workspace the person is a member of. Changing it replaces the resource.
 
 ### Optional
 
-- `project_id` (String) Limits the member to this one project of the workspace. Left out, the member is not limited. An owner cannot be limited, and the API has no call to lift a limit once it is set.
+- `project_id` (String) Limits the member to this one project of the workspace. Left out, the member is not limited. An owner cannot be limited, and the API has no call to lift a limit once it is set: if a limit was added outside Terraform to a member declared without `project_id`, the plan fails and the limit must be removed in the console.
 
 ### Read-Only
 
