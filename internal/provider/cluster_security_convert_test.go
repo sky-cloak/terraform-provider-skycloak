@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -123,5 +124,89 @@ func TestApplySecurityIPAccessEnabled(t *testing.T) {
 	applySecurityToModel(context.Background(), &skycloak.ClusterSecurity{}, m, &diags)
 	if m.IPAccessControlEnabled.IsNull() || m.IPAccessControlEnabled.ValueBool() {
 		t.Fatalf("got %v", m.IPAccessControlEnabled)
+	}
+}
+
+func TestSecurityFromModelSendsLoginProtection(t *testing.T) {
+	ctx := context.Background()
+	var diags diag.Diagnostics
+	realms := types.SetValueMust(types.StringType, []attr.Value{types.StringValue("internal")})
+	m := &clusterSecurityModel{RateLimiting: &rateLimitingModel{
+		Enabled: types.BoolValue(true),
+		LoginProtection: &loginProtectionModel{
+			Enabled: types.BoolValue(true), FormRPM: types.Int64Value(30),
+			AuthorizationRPM: types.Int64Unknown(), ExcludedRealms: realms,
+		},
+	}}
+	lp := securityFromModel(ctx, m, &diags).RateLimiting.LoginProtection
+	if lp == nil || !lp.Enabled || lp.FormRPM == nil || *lp.FormRPM != 30 {
+		t.Fatalf("login protection: %+v", lp)
+	}
+	if lp.AuthorizationRPM != nil {
+		t.Fatalf("unknown authorization_rpm must stay unset, got %v", *lp.AuthorizationRPM)
+	}
+	if len(lp.ExcludedRealms) != 1 || lp.ExcludedRealms[0] != "internal" {
+		t.Fatalf("excluded realms: %v", lp.ExcludedRealms)
+	}
+
+	m.RateLimiting.LoginProtection.ExcludedRealms = types.SetValueMust(types.StringType, []attr.Value{})
+	lp = securityFromModel(ctx, m, &diags).RateLimiting.LoginProtection
+	if lp.ExcludedRealms == nil || len(lp.ExcludedRealms) != 0 {
+		t.Fatalf("an empty set must be sent as an empty list, got %#v", lp.ExcludedRealms)
+	}
+
+	m.RateLimiting.LoginProtection = nil
+	if securityFromModel(ctx, m, &diags).RateLimiting.LoginProtection != nil {
+		t.Fatal("an omitted block must stay unset")
+	}
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+}
+
+func TestApplySecurityLoginProtection(t *testing.T) {
+	ctx := context.Background()
+	var diags diag.Diagnostics
+	form := int64(20)
+	sec := &skycloak.ClusterSecurity{RateLimiting: &skycloak.RateLimiting{
+		Enabled:         true,
+		LoginProtection: &skycloak.LoginProtection{Enabled: true, FormRPM: &form, ExcludedRealms: []string{"internal"}},
+	}}
+
+	// Managed: the stored values are read back, a limit the server leaves out stays null.
+	m := &clusterSecurityModel{ClusterID: types.StringValue("c1"), RateLimiting: &rateLimitingModel{
+		Enabled:         types.BoolValue(true),
+		LoginProtection: &loginProtectionModel{Enabled: types.BoolValue(true)},
+	}}
+	applySecurityToModel(ctx, sec, m, &diags)
+	lp := m.RateLimiting.LoginProtection
+	if lp == nil || !lp.Enabled.ValueBool() || lp.FormRPM.ValueInt64() != 20 || !lp.AuthorizationRPM.IsNull() {
+		t.Fatalf("managed block: %+v", lp)
+	}
+	if len(lp.ExcludedRealms.Elements()) != 1 {
+		t.Fatalf("excluded realms: %v", lp.ExcludedRealms)
+	}
+
+	// An empty list in the configuration stays empty, not null.
+	sec.RateLimiting.LoginProtection.ExcludedRealms = nil
+	m.RateLimiting.LoginProtection.ExcludedRealms = types.SetValueMust(types.StringType, []attr.Value{})
+	applySecurityToModel(ctx, sec, m, &diags)
+	if got := m.RateLimiting.LoginProtection.ExcludedRealms; got.IsNull() || len(got.Elements()) != 0 {
+		t.Fatalf("empty set must stay empty, got %v", got)
+	}
+	m.RateLimiting.LoginProtection.ExcludedRealms = types.SetNull(types.StringType)
+	applySecurityToModel(ctx, sec, m, &diags)
+	if !m.RateLimiting.LoginProtection.ExcludedRealms.IsNull() {
+		t.Fatal("unset excluded_realms must stay null")
+	}
+
+	// Not managed: a stored setting never surfaces.
+	m2 := &clusterSecurityModel{ClusterID: types.StringValue("c1"), RateLimiting: &rateLimitingModel{Enabled: types.BoolValue(true)}}
+	applySecurityToModel(ctx, sec, m2, &diags)
+	if m2.RateLimiting.LoginProtection != nil {
+		t.Fatalf("unmanaged block must stay out of state, got %+v", m2.RateLimiting.LoginProtection)
+	}
+	if diags.HasError() {
+		t.Fatal(diags)
 	}
 }

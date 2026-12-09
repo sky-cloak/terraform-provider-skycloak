@@ -62,6 +62,20 @@ type RateLimiting struct {
 	// disabled explicitly.
 	PerIPRPM       *int64
 	EndpointLimits []EndpointLimit
+
+	// LoginProtection is nil when the block is not managed: the stored setting
+	// is then left as it is.
+	LoginProtection *LoginProtection
+}
+
+// LoginProtection holds the per-client-IP limits on the sign-in forms and the
+// authorization endpoint. A nil limit leaves the server default in place.
+type LoginProtection struct {
+	Enabled          bool
+	FormRPM          *int64
+	AuthorizationRPM *int64
+	// ExcludedRealms is nil when unset; an empty slice clears the list.
+	ExcludedRealms []string
 }
 
 // WAFCategories toggles OWASP CRS rule categories (used when preset is custom).
@@ -152,6 +166,18 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 			for _, e := range *c.RateLimiting.EndpointLimits {
 				rl.EndpointLimits = append(rl.EndpointLimits, EndpointLimit{Path: e.Path, RPM: int64(e.Rpm), Scope: endpointScopeFromAPI(e.Scope)})
 			}
+		}
+		if lp := c.RateLimiting.LoginProtection; lp != nil {
+			lpOut := &LoginProtection{Enabled: lp.Enabled, ExcludedRealms: derefSlice(lp.ExcludedRealms)}
+			if lp.FormRpm != nil {
+				v := int64(*lp.FormRpm)
+				lpOut.FormRPM = &v
+			}
+			if lp.AuthorizationRpm != nil {
+				v := int64(*lp.AuthorizationRpm)
+				lpOut.AuthorizationRPM = &v
+			}
+			rl.LoginProtection = lpOut
 		}
 		out.RateLimiting = rl
 	}
@@ -254,6 +280,22 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig, stored 
 				lims = append(lims, lim)
 			}
 			rl.EndpointLimits = &lims
+		}
+		if lp := s.RateLimiting.LoginProtection; lp != nil {
+			cfg := &apiclient.LoginProtectionConfig{Enabled: lp.Enabled}
+			if lp.FormRPM != nil {
+				v := int(*lp.FormRPM)
+				cfg.FormRpm = &v
+			}
+			if lp.AuthorizationRPM != nil {
+				v := int(*lp.AuthorizationRPM)
+				cfg.AuthorizationRpm = &v
+			}
+			if lp.ExcludedRealms != nil {
+				realms := lp.ExcludedRealms
+				cfg.ExcludedRealms = &realms
+			}
+			rl.LoginProtection = cfg
 		}
 		c.RateLimiting = rl
 	}

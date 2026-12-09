@@ -230,3 +230,66 @@ func sliceToStringListForTest(t *testing.T, v ...string) types.List {
 	}
 	return l
 }
+
+func TestClusterSecurityResourceLoginProtection(t *testing.T) {
+	ctx := context.Background()
+	api := &securityAPI{stored: map[string]any{
+		"ip_access_control": map[string]any{"enabled": false, "path_rules": []any{}},
+		"rate_limiting": map[string]any{
+			"enabled": true, "global_rpm": 600,
+			"login_protection": map[string]any{
+				"enabled": true, "form_rpm": 30, "authorization_rpm": 200, "excluded_realms": []any{"internal"},
+			},
+		},
+	}}
+	srv := api.server(t)
+	defer srv.Close()
+	r := &clusterSecurityResource{client: skycloak.New(srv.URL, "", "")}
+
+	// Import then refresh reads the stored block into state, so the first plan
+	// after an import shows no change.
+	imported := resource.ImportStateResponse{State: securityResourceState(t, clusterSecurityModel{})}
+	r.ImportState(ctx, resource.ImportStateRequest{ID: securityClusterID}, &imported)
+	if imported.Diagnostics.HasError() {
+		t.Fatal(imported.Diagnostics)
+	}
+	read := resource.ReadResponse{State: imported.State}
+	r.Read(ctx, resource.ReadRequest{State: imported.State}, &read)
+	if read.Diagnostics.HasError() {
+		t.Fatal(read.Diagnostics)
+	}
+	got := securityResourceModel(t, read.State)
+	lp := got.RateLimiting.LoginProtection
+	if lp == nil || !lp.Enabled.ValueBool() || lp.FormRPM.ValueInt64() != 30 || lp.AuthorizationRPM.ValueInt64() != 200 || len(lp.ExcludedRealms.Elements()) != 1 {
+		t.Fatalf("import must read login_protection: %+v", lp)
+	}
+
+	// A configuration that manages the block but leaves out the limits and the
+	// realm list plans them as unknown; apply leaves them out of the write so the
+	// stored values are kept.
+	plan := clusterSecurityModel{
+		ID: got.ID, ClusterID: types.StringValue(securityClusterID), IPAccessControlEnabled: types.BoolValue(false),
+		DenyIPsOrCIDRs: types.SetNull(types.StringType),
+		RateLimiting: &rateLimitingModel{
+			Enabled: types.BoolValue(true), GlobalRPM: types.Int64Value(600), PerIPRPM: types.Int64Null(),
+			LoginProtection: &loginProtectionModel{
+				Enabled: types.BoolValue(true), FormRPM: types.Int64Unknown(), AuthorizationRPM: types.Int64Unknown(),
+				ExcludedRealms: types.SetUnknown(types.StringType),
+			},
+		},
+	}
+	update := resource.UpdateResponse{State: read.State}
+	r.Update(ctx, resource.UpdateRequest{Plan: tfsdk.Plan(securityResourceState(t, plan)), State: read.State}, &update)
+	if update.Diagnostics.HasError() {
+		t.Fatal(update.Diagnostics)
+	}
+	sent := api.lastPUT["rate_limiting"].(map[string]any)["login_protection"].(map[string]any)
+	if _, ok := sent["excluded_realms"]; ok {
+		t.Fatalf("an unset realm list must not be sent: %v", sent)
+	}
+	for _, k := range []string{"form_rpm", "authorization_rpm"} {
+		if _, ok := sent[k]; ok {
+			t.Fatalf("an unset %s must not be sent: %v", k, sent)
+		}
+	}
+}

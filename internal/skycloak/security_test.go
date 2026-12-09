@@ -336,3 +336,53 @@ func TestClusterSecurityReadsIPAccessEnabledAndDenyList(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+func TestClusterSecurityLoginProtection(t *testing.T) {
+	body := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, `{"rate_limiting":{"enabled":true,"login_protection":{"enabled":true,"form_rpm":20,"excluded_realms":["internal"]}}}`)
+		default:
+			raw, _ := io.ReadAll(r.Body)
+			body = string(raw)
+			writeJSON(w, 200, body)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(srv.URL)
+
+	got, err := c.GetClusterSecurity(context.Background(), cuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lp := got.RateLimiting.LoginProtection
+	if lp == nil || !lp.Enabled || lp.FormRPM == nil || *lp.FormRPM != 20 || lp.AuthorizationRPM != nil {
+		t.Fatalf("read login protection: %+v", lp)
+	}
+	if len(lp.ExcludedRealms) != 1 || lp.ExcludedRealms[0] != "internal" {
+		t.Fatalf("excluded realms: %v", lp.ExcludedRealms)
+	}
+
+	form, auth := int64(30), int64(200)
+	_, err = c.UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{RateLimiting: &RateLimiting{
+		Enabled:         true,
+		LoginProtection: &LoginProtection{Enabled: true, FormRPM: &form, AuthorizationRPM: &auth, ExcludedRealms: []string{}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"login_protection":{`, `"form_rpm":30`, `"authorization_rpm":200`, `"excluded_realms":[]`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %s in %s", want, body)
+		}
+	}
+
+	_, err = c.UpdateClusterSecurity(context.Background(), cuid, &ClusterSecurity{RateLimiting: &RateLimiting{Enabled: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "login_protection") {
+		t.Fatalf("an unmanaged block must be left out: %s", body)
+	}
+}
