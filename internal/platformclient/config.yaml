@@ -11,6 +11,7 @@ output-options:
     - Projects
     - Apps
     - API keys
+    - Members
   exclude-operation-ids:
     - McpServers_list
     - McpServers_create
