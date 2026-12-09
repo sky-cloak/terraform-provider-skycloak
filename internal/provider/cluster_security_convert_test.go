@@ -87,10 +87,11 @@ func TestSecurityFromModelIPAccessEnabled(t *testing.T) {
 	var diags diag.Diagnostics
 	ctx := context.Background()
 
-	// Unset (unknown on create): nothing is sent, the facade keeps the stored value.
-	m := &clusterSecurityModel{IPAccessControlEnabled: types.BoolUnknown()}
-	if sec := securityFromModel(ctx, m, &diags); sec.IPAccessControl != nil {
-		t.Fatalf("unknown switch without rules must not build a section: %+v", sec.IPAccessControl)
+	// Unset (unknown on create): the switch is not sent, so the facade keeps the
+	// stored value; the deny list is always sent, as [] when not declared.
+	m := &clusterSecurityModel{IPAccessControlEnabled: types.BoolUnknown(), DenyIPsOrCIDRs: types.SetNull(types.StringType)}
+	if sec := securityFromModel(ctx, m, &diags); sec.IPAccessControl == nil || sec.IPAccessControl.Enabled != nil || sec.IPAccessControl.DenyIPsOrCIDRs == nil || len(sec.IPAccessControl.DenyIPsOrCIDRs) != 0 {
+		t.Fatalf("unknown switch without rules must send only an empty deny list: %+v", sec.IPAccessControl)
 	}
 
 	// Set without rules: the switch is sent as given.
