@@ -79,7 +79,15 @@ type extensionAPI struct {
 	// failGetAfterConflict answers the read that follows a 409 on upgrade with 500.
 	failGetAfterConflict bool
 	failNextGet          bool
-	server               *httptest.Server
+	// upgradeStatus, when set, makes every upgrade call fail with that status.
+	upgradeStatus int
+	// upgradeLandsOn is the version an upgrade ends on, when it is not the
+	// latest one: a newer version was published while it ran.
+	upgradeLandsOn string
+	// beforeUpgrade runs, under the lock, when an upgrade call arrives: a
+	// change another client made between the provider's read and its call.
+	beforeUpgrade func()
+	server        *httptest.Server
 }
 
 func newExtensionAPI(t *testing.T, latest string) *extensionAPI {
@@ -91,7 +99,7 @@ func newExtensionAPI(t *testing.T, latest string) *extensionAPI {
 		upgradeScript: []string{"installing", "active"},
 		removeScript:  []string{"removing", "removing"},
 	}
-	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	f.server = httptest.NewServer(validateAgainstAPISpec(t, http.HandlerFunc(f.handle)))
 	t.Cleanup(f.server.Close)
 	return f
 }
@@ -106,6 +114,14 @@ func (f *extensionAPI) seed(status, installed string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rec = &fakeInstall{status: status, installed: installed}
+}
+
+// seedUpgrading is an install in the middle of an upgrade that an earlier
+// apply started and gave up waiting for.
+func (f *extensionAPI) seedUpgrading(installed, target string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rec = &fakeInstall{status: "installing", installed: installed, pending: slices.Clone(f.upgradeScript), target: target}
 }
 
 // advance moves the install to the next scripted status, on every read.
@@ -151,7 +167,7 @@ func (f *extensionAPI) handle(w http.ResponseWriter, r *http.Request) {
 	problem := func(code int, title string) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(code)
-		_, _ = fmt.Fprintf(w, `{"title":%q}`, title)
+		_, _ = fmt.Fprintf(w, `{"type":"https://api.skycloak.io/problems/%d","title":%q,"status":%d,"detail":%q}`, code, title, code, title)
 	}
 	accepted := func() {
 		w.Header().Set("Content-Type", "application/json")
@@ -193,6 +209,13 @@ func (f *extensionAPI) handle(w http.ResponseWriter, r *http.Request) {
 		accepted()
 	case r.Method == http.MethodPost && r.URL.Path == base+"/"+testExtensionID+"/upgrade":
 		f.upgrades++
+		if f.upgradeStatus != 0 {
+			problem(f.upgradeStatus, "upgrade refused")
+			return
+		}
+		if f.beforeUpgrade != nil {
+			f.beforeUpgrade()
+		}
 		if f.rec == nil {
 			problem(http.StatusNotFound, "not installed")
 			return
@@ -203,6 +226,9 @@ func (f *extensionAPI) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.rec.status, f.rec.pending, f.rec.target = "installing", slices.Clone(f.upgradeScript), f.latest
+		if f.upgradeLandsOn != "" {
+			f.rec.target = f.upgradeLandsOn
+		}
 		accepted()
 	case r.Method == http.MethodDelete && r.URL.Path == base+"/"+testExtensionID:
 		f.deletes++
@@ -350,7 +376,7 @@ func TestClusterExtensionResource(t *testing.T) {
 					resource.TestCheckResourceAttr(clusterExtensionAddr, "upgrade_available", "false"),
 					resource.TestCheckResourceAttr(clusterExtensionAddr, "wait_for", "active"),
 					resource.TestCheckNoResourceAttr(clusterExtensionAddr, "version"),
-					checkCounts("create", 3, 1, 0),
+					checkCounts("create", -1, 1, 0),
 				),
 			},
 			{
@@ -510,6 +536,53 @@ func TestClusterExtensionResourceReplacementChecksUnchangedVersion(t *testing.T)
 						}
 						return nil
 					},
+				),
+			},
+		},
+	})
+}
+
+// A failed upgrade is an error that keeps the previous version in state, so
+// the next plan shows the upgrade as pending and the apply after the fix makes
+// it. Run through Terraform itself: the state a failed apply saves must pass its
+// own checks.
+func TestClusterExtensionResourceFailedUpgradeKeepsPreviousVersion(t *testing.T) {
+	fastExtensionWaits(t, 5*time.Second)
+	f := newExtensionAPI(t, "1.0.0")
+	active := `wait_for = "active"`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: clusterExtensionConfig(f.server.URL, active, `version = "1.0.0"`)},
+			{
+				PreConfig: func() {
+					f.publish("1.1.0")
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.upgradeScript = []string{"installing", "failed"}
+				},
+				Config:      clusterExtensionConfig(f.server.URL, active, `version = "1.1.0"`),
+				ExpectError: regexp.MustCompile(`(?s)Extension\s+did\s+not\s+become\s+active.*previous\s+version\s+stays\s+in\s+state`),
+			},
+			{
+				// The upgrade is still pending, and the failed install says so.
+				Config:             clusterExtensionConfig(f.server.URL, active, `version = "1.1.0"`),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				// Support fixes the install; the same configuration upgrades it.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.rec.status, f.rec.pending = "active", nil
+					f.upgradeScript = []string{"installing", "active"}
+				},
+				Config: clusterExtensionConfig(f.server.URL, active, `version = "1.1.0"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(clusterExtensionAddr, "version", "1.1.0"),
+					resource.TestCheckResourceAttr(clusterExtensionAddr, "installed_version", "1.1.0"),
+					resource.TestCheckResourceAttr(clusterExtensionAddr, "status", "active"),
 				),
 			},
 		},
@@ -739,15 +812,6 @@ func (h *extensionHarness) del(state clusterExtensionModel) string {
 	return diagText(resp.Diagnostics.Errors())
 }
 
-// endsQuickly fails when a call that must end at once, or at a short timeout
-// variable, took long: the bound is far below the longest wait it could have.
-func endsQuickly(t *testing.T, start time.Time) {
-	t.Helper()
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Fatalf("the call took %s, it must end before waiting for the timeout", elapsed)
-	}
-}
-
 func diagText(errs diag.Diagnostics) string {
 	var parts []string
 	for _, e := range errs {
@@ -773,9 +837,7 @@ func TestClusterExtensionCreate(t *testing.T) {
 		fastExtensionWaits(t, 200*time.Millisecond)
 		f := newExtensionAPI(t, "1.0.0")
 		f.installScript = []string{"installing"}
-		start := time.Now()
 		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).create(extPlanModel("", "active"))
-		endsQuickly(t, start)
 		if !strings.Contains(errText, `last status "installing"`) {
 			t.Fatalf("error = %q", errText)
 		}
@@ -847,39 +909,93 @@ func TestClusterExtensionCreate(t *testing.T) {
 
 func TestClusterExtensionUpdate(t *testing.T) {
 	const waitActive = "active"
+	prior := func(wait string) clusterExtensionModel {
+		return extStateModel("", wait, "1.0.0", "1.1.0", "active")
+	}
 	t.Run("a version change upgrades once and waits for the new version", func(t *testing.T) {
 		fastExtensionWaits(t, 5*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
 		// The first read after the upgrade still shows the old install.
 		f.upgradeScript = []string{"active", "installing", "active"}
-		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		_, gets, _, upgrades, _ := f.counts()
-		if errText != "" || upgrades != 1 || gets != 3 {
-			t.Fatalf("error=%q upgrades=%d gets=%d", errText, upgrades, gets)
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if _, _, _, upgrades, _ := f.counts(); errText != "" || upgrades != 1 {
+			t.Fatalf("error=%q upgrades=%d", errText, upgrades)
 		}
 		if got.InstalledVersion.ValueString() != "1.1.0" || got.Version.ValueString() != "1.1.0" || got.Status.ValueString() != "active" {
 			t.Fatalf("state = %+v", got)
 		}
 	})
-	t.Run("a 409 on upgrade is not an error", func(t *testing.T) {
+	t.Run("an install already on the version is left alone", func(t *testing.T) {
 		fastExtensionWaits(t, 5*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.1.0") // upgraded by someone else after the plan
-		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		_, _, _, upgrades, _ := f.counts()
-		if errText != "" || upgrades != 1 || got == nil || got.InstalledVersion.ValueString() != "1.1.0" {
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if _, _, _, upgrades, _ := f.counts(); errText != "" || upgrades != 0 || got == nil || got.InstalledVersion.ValueString() != "1.1.0" || got.Version.ValueString() != "1.1.0" {
 			t.Fatalf("error=%q upgrades=%d state=%+v", errText, upgrades, got)
 		}
 	})
+	t.Run("a version published after the plan is refused before any upgrade call", func(t *testing.T) {
+		fastExtensionWaits(t, 5*time.Second)
+		f := newExtensionAPI(t, "1.2.0")
+		f.seed("active", "1.0.0")
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		for _, want := range []string{"Version cannot be upgraded to", "1.2.0", "1.1.0"} {
+			if !strings.Contains(errText, want) {
+				t.Fatalf("error = %q, want %q", errText, want)
+			}
+		}
+		if _, _, _, upgrades, _ := f.counts(); upgrades != 0 {
+			t.Fatalf("an upgrade call was made although it would install another version")
+		}
+		if got == nil || !got.Version.IsNull() || got.InstalledVersion.ValueString() != "1.0.0" {
+			t.Fatalf("the version must not be recorded: %+v", got)
+		}
+	})
+	t.Run("an upgrade a previous apply started is waited for, not refused", func(t *testing.T) {
+		fastExtensionWaits(t, 5*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.upgradeScript = []string{"installing", "active"}
+		f.seedUpgrading("1.0.0", "1.1.0")
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if _, _, _, upgrades, _ := f.counts(); errText != "" || upgrades != 0 {
+			t.Fatalf("error=%q upgrades=%d, want the running upgrade to be waited for", errText, upgrades)
+		}
+		if got == nil || got.InstalledVersion.ValueString() != "1.1.0" || got.Version.ValueString() != "1.1.0" || got.Status.ValueString() != "active" {
+			t.Fatalf("state = %+v", got)
+		}
+	})
+	t.Run("an upgrade a previous apply started is accepted without a wait", func(t *testing.T) {
+		fastExtensionWaits(t, 5*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.seedUpgrading("1.0.0", "1.1.0")
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", "none"), prior("none"))
+		if _, _, _, upgrades, _ := f.counts(); errText != "" || upgrades != 0 {
+			t.Fatalf("error=%q upgrades=%d", errText, upgrades)
+		}
+		if got == nil || got.Version.ValueString() != "1.1.0" {
+			t.Fatalf("state = %+v, want the configured version recorded", got)
+		}
+	})
+	t.Run("an upgrade another client starts between the read and the call is waited for", func(t *testing.T) {
+		fastExtensionWaits(t, 5*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.seed("active", "1.0.0")
+		f.upgradeScript = []string{"installing", "active"}
+		f.beforeUpgrade = func() {
+			f.rec = &fakeInstall{status: "installing", installed: "1.0.0", pending: slices.Clone(f.upgradeScript), target: "1.1.0"}
+		}
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if errText != "" || got == nil || got.InstalledVersion.ValueString() != "1.1.0" || got.Version.ValueString() != "1.1.0" {
+			t.Fatalf("error=%q state=%+v", errText, got)
+		}
+	})
 	for _, wait := range []string{"none", waitActive} {
-		t.Run("a 409 on a failed install is refused at once, wait_for "+wait, func(t *testing.T) {
+		t.Run("a failed install is refused, wait_for "+wait, func(t *testing.T) {
 			fastExtensionWaits(t, 10*time.Second)
 			f := newExtensionAPI(t, "1.1.0")
 			f.seed("failed", "1.0.0")
-			start := time.Now()
-			got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", wait), extStateModel("", wait, "1.0.0", "1.1.0", "failed"))
-			endsQuickly(t, start)
+			got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", wait), extStateModel("", wait, "1.0.0", "1.1.0", "failed"))
 			for _, want := range []string{"Extension cannot be upgraded", `"1.1.0"`, "failed", `"1.0.0"`, "needs an active extension"} {
 				if !strings.Contains(errText, want) {
 					t.Fatalf("error = %q, want %q", errText, want)
@@ -890,17 +1006,14 @@ func TestClusterExtensionUpdate(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a 409 on a pinned install is refused at once, without a wait", func(t *testing.T) {
+	t.Run("a pinned install is refused after the API answers 409, without a wait", func(t *testing.T) {
 		fastExtensionWaits(t, 10*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
 		f.pinned = true
-		start := time.Now()
-		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		_, gets, _, upgrades, _ := f.counts()
-		endsQuickly(t, start)
-		if !strings.Contains(errText, "Extension cannot be upgraded") || !strings.Contains(errText, "active at version \"1.0.0\"") || upgrades != 1 || gets != 1 {
-			t.Fatalf("error=%q upgrades=%d gets=%d", errText, upgrades, gets)
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if _, _, _, upgrades, _ := f.counts(); !strings.Contains(errText, "Extension cannot be upgraded") || !strings.Contains(errText, "active at version \"1.0.0\"") || upgrades != 1 {
+			t.Fatalf("error=%q upgrades=%d", errText, upgrades)
 		}
 		if got == nil || !got.Version.IsNull() {
 			t.Fatalf("the version must not be recorded: %+v", got)
@@ -910,10 +1023,9 @@ func TestClusterExtensionUpdate(t *testing.T) {
 		fastExtensionWaits(t, 5*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
-		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", "none"), extStateModel("", "none", "1.0.0", "1.1.0", "active"))
-		_, gets, _, upgrades, _ := f.counts()
-		if errText != "" || upgrades != 1 || gets != 1 {
-			t.Fatalf("error=%q upgrades=%d gets=%d", errText, upgrades, gets)
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", "none"), prior("none"))
+		if _, _, _, upgrades, _ := f.counts(); errText != "" || upgrades != 1 {
+			t.Fatalf("error=%q upgrades=%d", errText, upgrades)
 		}
 		if got.Status.ValueString() != "installing" || got.InstalledVersion.ValueString() != "1.0.0" {
 			t.Fatalf("state must hold what the API reports, got %+v", got)
@@ -924,8 +1036,8 @@ func TestClusterExtensionUpdate(t *testing.T) {
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
 		f.upgradeScript = []string{"installing", "failed"}
-		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		if !strings.Contains(errText, "Extension did not become active") || !strings.Contains(errText, "failed (installed version") {
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if !strings.Contains(errText, "Extension did not become active") || !strings.Contains(errText, "failed (installed version") || !strings.Contains(errText, "retries the upgrade") {
 			t.Fatalf("error = %q", errText)
 		}
 		if got == nil || got.Status.ValueString() != "failed" || got.InstalledVersion.ValueString() != "1.0.0" {
@@ -940,38 +1052,58 @@ func TestClusterExtensionUpdate(t *testing.T) {
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
 		f.upgradeScript = []string{"installing"}
-		start := time.Now()
-		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		endsQuickly(t, start)
-		if !strings.Contains(errText, `last status "installing" and installed version "1.0.0"`) || got == nil || got.Status.ValueString() != "installing" {
+		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if !strings.Contains(errText, `last status "installing" and installed version "1.0.0"`) || got == nil || got.Status.ValueString() != "installing" || !got.Version.IsNull() {
 			t.Fatalf("error=%q state=%+v", errText, got)
+		}
+	})
+	t.Run("an upgrade that ends on another version fails the wait at once", func(t *testing.T) {
+		fastExtensionWaits(t, 10*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.seed("active", "1.0.0")
+		f.upgradeLandsOn = "1.2.0" // published while the upgrade ran
+		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if !strings.Contains(errText, `active on version "1.2.0"`) || !strings.Contains(errText, "retries the upgrade") {
+			t.Fatalf("error = %q", errText)
+		}
+		if got == nil || got.InstalledVersion.ValueString() != "1.2.0" || !got.Version.IsNull() {
+			t.Fatalf("state = %+v, want what the API reports and the version still pending", got)
 		}
 	})
 	t.Run("a change that is not a version change makes no upgrade", func(t *testing.T) {
 		fastExtensionWaits(t, 5*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
-		got, errText := newExtensionHarness(t, f).update(extPlanModel("", waitActive), extStateModel("", "none", "1.0.0", "1.1.0", "active"))
-		_, gets, _, upgrades, _ := f.counts()
-		if errText != "" || upgrades != 0 || gets != 1 || got.InstalledVersion.ValueString() != "1.0.0" {
-			t.Fatalf("error=%q upgrades=%d gets=%d state=%+v", errText, upgrades, gets, got)
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("", waitActive), prior("none"))
+		if _, _, _, upgrades, _ := f.counts(); errText != "" || upgrades != 0 || got.InstalledVersion.ValueString() != "1.0.0" {
+			t.Fatalf("error=%q upgrades=%d state=%+v", errText, upgrades, got)
 		}
 	})
 	t.Run("a version equal to the installed one makes no upgrade", func(t *testing.T) {
 		fastExtensionWaits(t, 5*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
-		_, errText := newExtensionHarness(t, f).update(extPlanModel("1.0.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
+		_, errText := newExtensionHarness(t, f).update(extPlanModel("1.0.0", waitActive), prior(waitActive))
 		if _, _, _, upgrades, _ := f.counts(); errText != "" || upgrades != 0 {
 			t.Fatalf("error=%q upgrades=%d", errText, upgrades)
 		}
 	})
 	t.Run("an upgrade API error changes nothing", func(t *testing.T) {
 		fastExtensionWaits(t, 5*time.Second)
-		f := newExtensionAPI(t, "1.1.0") // nothing installed: the upgrade answers 404
-		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		if !strings.Contains(errText, "Unable to upgrade extension") || got == nil || got.Version.ValueString() != "" {
+		f := newExtensionAPI(t, "1.1.0")
+		f.seed("active", "1.0.0")
+		f.upgradeStatus = http.StatusForbidden
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if !strings.Contains(errText, "Unable to upgrade extension") || got == nil || !got.Version.IsNull() {
 			t.Fatalf("error=%q state=%+v", errText, got)
+		}
+	})
+	t.Run("an install that is gone is an error and changes nothing", func(t *testing.T) {
+		fastExtensionWaits(t, 5*time.Second)
+		f := newExtensionAPI(t, "1.1.0") // nothing installed
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), prior(waitActive))
+		if _, _, _, upgrades, _ := f.counts(); !strings.Contains(errText, "Unable to read cluster extension") || upgrades != 0 || got == nil || !got.Version.IsNull() {
+			t.Fatalf("error=%q upgrades=%d state=%+v", errText, upgrades, got)
 		}
 	})
 }
@@ -982,9 +1114,9 @@ func TestClusterExtensionDelete(t *testing.T) {
 		f := newExtensionAPI(t, "1.0.0")
 		f.seed("active", "1.0.0")
 		errText := newExtensionHarness(t, f).del(extStateModel("", "active", "1.0.0", "1.0.0", "active"))
-		_, gets, _, _, deletes := f.counts()
-		if rec := f.snapshot(); errText != "" || deletes != 1 || gets != 3 || rec != nil {
-			t.Fatalf("error=%q deletes=%d gets=%d rec=%+v", errText, deletes, gets, rec)
+		_, _, _, _, deletes := f.counts()
+		if rec := f.snapshot(); errText != "" || deletes != 1 || rec != nil {
+			t.Fatalf("error=%q deletes=%d rec=%+v", errText, deletes, rec)
 		}
 	})
 	t.Run("none does not wait", func(t *testing.T) {
@@ -1009,9 +1141,7 @@ func TestClusterExtensionDelete(t *testing.T) {
 		f := newExtensionAPI(t, "1.0.0")
 		f.removeScript = slices.Repeat([]string{"removing"}, 100000)
 		f.seed("active", "1.0.0")
-		start := time.Now()
 		errText := newExtensionHarnessWithin(t, f, 30*time.Second).del(extStateModel("", "active", "1.0.0", "1.0.0", "active"))
-		endsQuickly(t, start)
 		if !strings.Contains(errText, `last status "removing"`) {
 			t.Fatalf("error = %q", errText)
 		}
@@ -1083,6 +1213,8 @@ func TestClusterExtensionModifyPlan(t *testing.T) {
 	otherCluster.ClusterID = types.StringValue("22222222-2222-2222-2222-222222222222")
 	unknownParameters := pmp("1.0.0", map[string]string{"sender": "a"})
 	unknownParameters.Parameters = types.MapUnknown(types.StringType)
+	unknownValue := pmp("1.0.0", map[string]string{"sender": "a"})
+	unknownValue.Parameters = types.MapValueMust(types.StringType, map[string]attr.Value{"sender": types.StringUnknown()})
 	unknownCluster := pm("1.5.0")
 	unknownCluster.ClusterID = types.StringUnknown()
 	unknownExtension := pm("1.5.0")
@@ -1100,6 +1232,7 @@ func TestClusterExtensionModifyPlan(t *testing.T) {
 		{name: "unchanged parameters and version", state: pmp("1.0.0", map[string]string{"sender": "a"}), plan: pmp("1.0.0", map[string]string{"sender": "a"})},
 		{name: "changed parameters without a version", state: pm(""), plan: pmp("", map[string]string{"sender": "b"})},
 		{name: "unknown parameters, version unchanged", state: pmp("1.0.0", map[string]string{"sender": "a"}), plan: unknownParameters},
+		{name: "a parameter value that is unknown, version unchanged", state: pmp("1.0.0", map[string]string{"sender": "a"}), plan: unknownValue},
 		{name: "unknown cluster_id with a version change", state: pm(""), plan: unknownCluster},
 		{name: "unknown extension_id with a version change", state: pm(""), plan: unknownExtension},
 		{name: "a different extension", state: pm(""), plan: otherExtension},
@@ -1213,9 +1346,7 @@ func TestClusterExtensionCreateVersionCheck(t *testing.T) {
 		fastExtensionWaits(t, 2*time.Second)
 		f := newExtensionAPI(t, "1.0.0")
 		f.installScript = []string{"installing", "removing"}
-		start := time.Now()
 		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).create(extPlanModel("", "active"))
-		endsQuickly(t, start)
 		if !strings.Contains(errText, "being removed") || !strings.Contains(errText, "tainted") {
 			t.Fatalf("error = %q", errText)
 		}
@@ -1273,11 +1404,9 @@ func TestClusterExtensionUpdateRules(t *testing.T) {
 		fastExtensionWaits(t, 10*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
-		start := time.Now()
 		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", waitActive), extStateModel("1.1.0", "none", "1.0.0", "1.1.0", "active"))
 		// No upgrade was requested, so the wait is for the install as it is, not
-		// for a version nobody asked for: it ends at once without an error.
-		endsQuickly(t, start)
+		// for a version nobody asked for: it ends without an error.
 		_, _, _, upgrades, _ := f.counts()
 		if upgrades != 0 || errText != "" {
 			t.Fatalf("error=%q upgrades=%d, want no error and no upgrade: the version did not change", errText, upgrades)
@@ -1302,9 +1431,7 @@ func TestClusterExtensionUpdateRules(t *testing.T) {
 		f.seed("active", "1.0.0")
 		f.pinned = true
 		f.failGetAfterConflict = true
-		start := time.Now()
 		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		endsQuickly(t, start)
 		if !strings.Contains(errText, "Unable to read cluster extension") || !strings.Contains(errText, "boom") {
 			t.Fatalf("error = %q", errText)
 		}
@@ -1312,29 +1439,44 @@ func TestClusterExtensionUpdateRules(t *testing.T) {
 			t.Fatalf("the version must not be recorded: %+v", got)
 		}
 	})
-	t.Run("a 409 on an install that already runs the version is a success without a wait", func(t *testing.T) {
-		fastExtensionWaits(t, 5*time.Second)
-		f := newExtensionAPI(t, "1.1.0")
-		f.seed("active", "1.1.0")
-		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", "none"), extStateModel("", "none", "1.0.0", "1.1.0", "active"))
-		_, _, _, upgrades, _ := f.counts()
-		if errText != "" || upgrades != 1 || got == nil || got.Version.ValueString() != "1.1.0" || got.InstalledVersion.ValueString() != "1.1.0" {
-			t.Fatalf("error=%q upgrades=%d state=%+v", errText, upgrades, got)
-		}
-	})
 	t.Run("an install that is being removed fails the upgrade wait and keeps the previous version", func(t *testing.T) {
 		fastExtensionWaits(t, 2*time.Second)
 		f := newExtensionAPI(t, "1.1.0")
 		f.seed("active", "1.0.0")
 		f.upgradeScript = []string{"installing", "removing"}
-		start := time.Now()
 		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
-		endsQuickly(t, start)
 		if !strings.Contains(errText, "being removed") {
 			t.Fatalf("error = %q", errText)
 		}
 		if got == nil || got.Status.ValueString() != "removing" || !got.Version.IsNull() {
 			t.Fatalf("state = %+v", got)
+		}
+	})
+	t.Run("a wait that fails without an upgrade does not blame an upgrade", func(t *testing.T) {
+		fastExtensionWaits(t, 2*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.seed("installing", "1.0.0")
+		f.mu.Lock()
+		f.rec.pending = []string{"failed"}
+		f.mu.Unlock()
+		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("", waitActive), extStateModel("", "none", "1.0.0", "1.1.0", "installing"))
+		if !strings.Contains(errText, "Extension did not become active") || strings.Contains(errText, "upgrade") {
+			t.Fatalf("error = %q, want the failure without a word about an upgrade", errText)
+		}
+		if got == nil || got.Status.ValueString() != "failed" || got.WaitFor.ValueString() != waitActive {
+			t.Fatalf("state = %+v", got)
+		}
+	})
+	t.Run("a version that matches the install is recorded even when the wait fails", func(t *testing.T) {
+		fastExtensionWaits(t, 2*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.seed("installing", "1.0.0")
+		f.mu.Lock()
+		f.rec.pending = []string{"failed"}
+		f.mu.Unlock()
+		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.0.0", waitActive), extStateModel("", "none", "1.0.0", "1.1.0", "installing"))
+		if strings.Contains(errText, "upgrade") || got == nil || got.Version.ValueString() != "1.0.0" {
+			t.Fatalf("error=%q state=%+v, want the configured version kept: no upgrade was asked for", errText, got)
 		}
 	})
 }
@@ -1413,6 +1555,7 @@ func TestExtensionFakeFollowsTheSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("API-Version", skycloak.DefaultAPIVersion)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

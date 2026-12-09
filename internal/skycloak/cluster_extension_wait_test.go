@@ -2,6 +2,7 @@ package skycloak
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -57,6 +58,7 @@ func TestWaitForClusterExtension(t *testing.T) {
 		name      string
 		script    []string
 		want      string
+		from      string
 		wantGets  int32
 		wantVer   string
 		wantError string
@@ -76,7 +78,21 @@ func TestWaitForClusterExtension(t *testing.T) {
 			name:     "active on another version keeps polling until the wanted one",
 			script:   []string{installJSON("active", "1.0.0", "1.1.0", true), installJSON("installing", "1.0.0", "1.1.0", false), installJSON("active", "1.1.0", "1.1.0", false)},
 			want:     "1.1.0",
+			from:     "1.0.0",
 			wantGets: 3, wantVer: "1.1.0",
+		},
+		{
+			name:     "active on a version that is neither the previous nor the wanted one ends the wait at once",
+			script:   []string{installJSON("active", "1.0.0", "1.1.0", true), installJSON("active", "1.2.0", "1.2.0", false)},
+			want:     "1.1.0",
+			from:     "1.0.0",
+			wantGets: 2, wantVer: "1.2.0", wantError: `active on version "1.2.0", not the requested "1.1.0" or the previous "1.0.0"`,
+		},
+		{
+			name:     "without a previous version any other active version keeps polling",
+			script:   []string{installJSON("active", "1.2.0", "1.2.0", false), installJSON("active", "1.1.0", "1.1.0", false)},
+			want:     "1.1.0",
+			wantGets: 2, wantVer: "1.1.0",
 		},
 		{
 			name:     "failed returns the install and an error",
@@ -120,7 +136,7 @@ func TestWaitForClusterExtension(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), deadline)
 			defer cancel()
-			ext, err := newTestClient(srv.URL).WaitForClusterExtension(ctx, cuid, extUID, tc.want)
+			ext, err := newTestClient(srv.URL).WaitForClusterExtension(ctx, cuid, extUID, tc.want, tc.from)
 			if tc.wantError == "" && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -183,13 +199,13 @@ func TestWaitForClusterExtensionGone(t *testing.T) {
 	})
 	t.Run("another API error is not a removal", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusInternalServerError, `{"title":"boom"}`)
+			writeJSON(w, http.StatusForbidden, `{"title":"denied"}`)
 		}))
 		defer srv.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		err := newTestClient(srv.URL).WaitForClusterExtensionGone(ctx, cuid, extUID)
-		if err == nil || IsNotFound(err) || !strings.Contains(err.Error(), "500") || !strings.Contains(err.Error(), "boom") {
+		if err == nil || IsNotFound(err) || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "denied") {
 			t.Fatalf("error = %v, want the API error", err)
 		}
 	})
@@ -214,5 +230,113 @@ func TestUpgradeClusterExtensionConflict(t *testing.T) {
 	}
 	if posts.Load() != 1 {
 		t.Fatalf("a 409 without Retry-After was retried: %d requests", posts.Load())
+	}
+}
+
+// flakyInstalls serves the installs list with one step per request, the last
+// step repeating. A step either answers or drops the connection.
+func flakyInstalls(t *testing.T, steps []func(w http.ResponseWriter), reads *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/clusters/"+cuid+"/extensions" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		n := min(int(reads.Add(1))-1, len(steps)-1)
+		steps[n](w)
+	}))
+}
+
+func dropConnection(w http.ResponseWriter) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err == nil {
+		_ = conn.Close()
+	}
+}
+
+func answer(status int, body string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) { writeJSON(w, status, body) }
+}
+
+func TestWaitForClusterExtensionSurvivesTransientReadErrors(t *testing.T) {
+	shortExtensionPolling(t)
+	active := installJSON("active", "1.0.0", "1.0.0", false)
+	for _, tc := range []struct {
+		name  string
+		steps []func(http.ResponseWriter)
+	}{
+		{"a dropped connection", []func(http.ResponseWriter){answer(200, "["+installJSON("installing", "1.0.0", "1.0.0", false)+"]"), dropConnection, answer(200, "["+active+"]")}},
+		{"a 500", []func(http.ResponseWriter){answer(500, `{"title":"boom"}`), answer(500, `{"title":"boom"}`), answer(200, "["+active+"]")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			srv := flakyInstalls(t, tc.steps, &reads)
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			ext, err := newTestClient(srv.URL).WaitForClusterExtension(ctx, cuid, extUID, "", "")
+			if err != nil || ext == nil || ext.Status != ClusterExtensionActive {
+				t.Fatalf("ext=%+v err=%v, want the wait to ride out the failed reads", ext, err)
+			}
+			if int(reads.Load()) < len(tc.steps) {
+				t.Fatalf("only %d reads, the failing ones were not retried", reads.Load())
+			}
+		})
+	}
+
+	t.Run("the removal wait rides out them too", func(t *testing.T) {
+		var reads atomic.Int32
+		srv := flakyInstalls(t, []func(http.ResponseWriter){dropConnection, answer(500, `{"title":"boom"}`), answer(200, "[]")}, &reads)
+		defer srv.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := newTestClient(srv.URL).WaitForClusterExtensionGone(ctx, cuid, extUID); err != nil {
+			t.Fatalf("error = %v", err)
+		}
+	})
+
+	t.Run("a read that keeps failing ends at the timeout and names the last error", func(t *testing.T) {
+		var reads atomic.Int32
+		srv := flakyInstalls(t, []func(http.ResponseWriter){answer(200, "["+installJSON("installing", "1.0.0", "1.0.0", false)+"]"), answer(500, `{"title":"boom"}`)}, &reads)
+		defer srv.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		ext, err := newTestClient(srv.URL).WaitForClusterExtension(ctx, cuid, extUID, "", "")
+		if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), `last status "installing"`) || !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("error = %v, want the timeout with the last status and the last read error", err)
+		}
+		if ext == nil || ext.Status != ClusterExtensionInstalling {
+			t.Fatalf("ext = %+v, want the last install read", ext)
+		}
+	})
+
+	t.Run("a read that never worked still names its error at the timeout", func(t *testing.T) {
+		var reads atomic.Int32
+		srv := flakyInstalls(t, []func(http.ResponseWriter){answer(500, `{"title":"boom"}`)}, &reads)
+		defer srv.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		ext, err := newTestClient(srv.URL).WaitForClusterExtension(ctx, cuid, extUID, "", "")
+		if ext != nil || err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("ext=%+v error=%v", ext, err)
+		}
+	})
+
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest} {
+		t.Run(fmt.Sprintf("a %d is not transient", status), func(t *testing.T) {
+			var reads atomic.Int32
+			srv := flakyInstalls(t, []func(http.ResponseWriter){answer(status, `{"title":"denied"}`)}, &reads)
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			_, err := newTestClient(srv.URL).WaitForClusterExtension(ctx, cuid, extUID, "", "")
+			if apiErr, ok := AsAPIError(err); !ok || apiErr.StatusCode != status {
+				t.Fatalf("error = %v, want the %d at once", err, status)
+			}
+			if reads.Load() != 1 {
+				t.Fatalf("a %d was retried: %d reads", status, reads.Load())
+			}
+		})
 	}
 }
