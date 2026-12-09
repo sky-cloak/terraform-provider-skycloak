@@ -3,8 +3,10 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -30,6 +32,9 @@ var (
 	_ resource.ResourceWithModifyPlan     = (*clusterSecurityResource)(nil)
 )
 
+// wafRuleIDPattern matches one numeric CRS rule ID.
+var wafRuleIDPattern = regexp.MustCompile(`^[0-9]+$`)
+
 type clusterSecurityResource struct {
 	client *skycloak.Client
 }
@@ -51,11 +56,12 @@ type endpointLimitModel struct {
 }
 
 type rateLimitingModel struct {
-	Enabled         types.Bool            `tfsdk:"enabled"`
-	GlobalRPM       types.Int64           `tfsdk:"global_rpm"`
-	PerIPRPM        types.Int64           `tfsdk:"per_ip_rpm"`
-	EndpointLimits  []endpointLimitModel  `tfsdk:"endpoint_limits"`
-	LoginProtection *loginProtectionModel `tfsdk:"login_protection"`
+	Enabled           types.Bool            `tfsdk:"enabled"`
+	GlobalRPM         types.Int64           `tfsdk:"global_rpm"`
+	PerIPRPM          types.Int64           `tfsdk:"per_ip_rpm"`
+	EndpointLimits    []endpointLimitModel  `tfsdk:"endpoint_limits"`
+	TrustedIPsOrCIDRs types.Set             `tfsdk:"trusted_ips_or_cidrs"`
+	LoginProtection   *loginProtectionModel `tfsdk:"login_protection"`
 }
 
 type loginProtectionModel struct {
@@ -81,18 +87,29 @@ type wafCategoriesModel struct {
 }
 
 type wafRuleExclusionModel struct {
-	RuleIDs types.List `tfsdk:"rule_ids"`
-	Paths   types.List `tfsdk:"paths"`
+	RuleIDs   types.List   `tfsdk:"rule_ids"`
+	Paths     types.List   `tfsdk:"paths"`
+	MatchType types.String `tfsdk:"match_type"`
+}
+
+type wafTargetExclusionModel struct {
+	RuleIDs   types.List   `tfsdk:"rule_ids"`
+	Target    types.String `tfsdk:"target"`
+	Name      types.String `tfsdk:"name"`
+	Paths     types.List   `tfsdk:"paths"`
+	MatchType types.String `tfsdk:"match_type"`
 }
 
 type wafModel struct {
-	Enabled        types.Bool              `tfsdk:"enabled"`
-	Mode           types.String            `tfsdk:"mode"`
-	Preset         types.String            `tfsdk:"preset"`
-	ParanoiaLevel  types.Int64             `tfsdk:"paranoia_level"`
-	Categories     *wafCategoriesModel     `tfsdk:"categories"`
-	ExclusionPaths types.List              `tfsdk:"exclusion_paths"`
-	RuleExclusions []wafRuleExclusionModel `tfsdk:"rule_exclusions"`
+	Enabled                types.Bool                `tfsdk:"enabled"`
+	Mode                   types.String              `tfsdk:"mode"`
+	Preset                 types.String              `tfsdk:"preset"`
+	ParanoiaLevel          types.Int64               `tfsdk:"paranoia_level"`
+	Categories             *wafCategoriesModel       `tfsdk:"categories"`
+	ExclusionPaths         types.List                `tfsdk:"exclusion_paths"`
+	ExclusionPathMatchType types.String              `tfsdk:"exclusion_path_match_type"`
+	RuleExclusions         []wafRuleExclusionModel   `tfsdk:"rule_exclusions"`
+	TargetExclusions       []wafTargetExclusionModel `tfsdk:"target_exclusions"`
 }
 
 type geoBlockingModel struct {
@@ -197,6 +214,14 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 							},
 						},
 					},
+					"trusted_ips_or_cidrs": schema.SetAttribute{
+						Optional:            true,
+						Computed:            true,
+						ElementType:         types.StringType,
+						PlanModifiers:       []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
+						Validators:          []validator.Set{trustedIPsEntries()},
+						MarkdownDescription: "IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the rate limiting plan feature. At most 20 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/32` or narrower. A bare address is a single host, and the same host or range may not be listed twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply to them. Omit the attribute to leave the stored list as it is; set it to an empty set to clear it.",
+					},
 					"login_protection": schema.SingleNestedAttribute{
 						Optional:            true,
 						MarkdownDescription: "Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is.",
@@ -253,14 +278,29 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 							"webshell_detection":    schema.BoolAttribute{Required: true},
 						},
 					},
-					"exclusion_paths": schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "URL paths exempt from inspection."},
+					"exclusion_paths":           schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "URL paths exempt from inspection."},
+					"exclusion_path_match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
 					"rule_exclusions": schema.ListNestedAttribute{
 						Optional:            true,
 						MarkdownDescription: "CRS rules to disable.",
 						NestedObject: schema.NestedAttributeObject{
 							Attributes: map[string]schema.Attribute{
-								"rule_ids": schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "OWASP CRS rule IDs to disable."},
-								"paths":    schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths."},
+								"rule_ids":   schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "OWASP CRS rule IDs to disable."},
+								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths."},
+								"match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
+							},
+						},
+					},
+					"target_exclusions": schema.ListNestedAttribute{
+						Optional:            true,
+						MarkdownDescription: "Remove CRS rules from one named parameter, cookie or header only, optionally on given paths. The list is managed in full: removing it clears the stored exclusions.",
+						NestedObject: schema.NestedAttributeObject{
+							Attributes: map[string]schema.Attribute{
+								"rule_ids":   schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "Single OWASP CRS rule IDs (digits only, no ranges) to remove from the target.", Validators: []validator.List{listvalidator.SizeAtLeast(1), listvalidator.ValueStringsAre(stringvalidator.RegexMatches(wafRuleIDPattern, "must be a single rule ID made of digits"))}},
+								"target":     schema.StringAttribute{Required: true, MarkdownDescription: "The part of the request: `ARGS`, `ARGS_GET`, `ARGS_POST`, `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` or `REQUEST_HEADERS`.", Validators: []validator.String{stringvalidator.OneOf("ARGS", "ARGS_GET", "ARGS_POST", "REQUEST_COOKIES", "REQUEST_COOKIES_NAMES", "REQUEST_HEADERS")}},
+								"name":       schema.StringAttribute{Required: true, MarkdownDescription: "Literal name of the parameter, cookie or header. It is not a pattern.", Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
+								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths. It applies to every path when omitted."},
+								"match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
 							},
 						},
 					},

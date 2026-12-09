@@ -210,3 +210,45 @@ func TestApplySecurityLoginProtection(t *testing.T) {
 		t.Fatal(diags)
 	}
 }
+
+func TestWAFExclusionsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	var diags diag.Diagnostics
+	list := func(v ...string) types.List { return sliceToStringListForTest(t, v...) }
+	m := &clusterSecurityModel{WAF: &wafModel{
+		Enabled: types.BoolValue(true), Mode: types.StringValue("block"), Preset: types.StringValue("full_crs"), ParanoiaLevel: types.Int64Value(1),
+		ExclusionPaths:         list("/realms/*/protocol/openid-connect/auth"),
+		ExclusionPathMatchType: types.StringValue("pattern"),
+		RuleExclusions: []wafRuleExclusionModel{{
+			RuleIDs: list("942100"), Paths: types.ListNull(types.StringType), MatchType: types.StringValue("prefix"),
+		}},
+		TargetExclusions: []wafTargetExclusionModel{{
+			RuleIDs: list("931100", "931120"), Target: types.StringValue("ARGS"), Name: types.StringValue("redirect_uri"),
+			Paths: list("/realms/*/protocol/openid-connect/token"), MatchType: types.StringValue("pattern"),
+		}},
+	}}
+	sec := securityFromModel(ctx, m, &diags)
+	w := sec.WAF
+	if w.ExclusionPathMatchType != "pattern" || w.RuleExclusions[0].MatchType != "prefix" {
+		t.Fatalf("match types: %+v", w)
+	}
+	te := w.TargetExclusions
+	if len(te) != 1 || te[0].Target != "ARGS" || te[0].Name != "redirect_uri" || len(te[0].RuleIDs) != 2 || te[0].MatchType != "pattern" || len(te[0].Paths) != 1 {
+		t.Fatalf("target exclusions: %+v", te)
+	}
+
+	// Reading back keeps the same values; a stored exclusion with no match type reads as prefix.
+	w.RuleExclusions[0].MatchType = ""
+	back := &clusterSecurityModel{ClusterID: types.StringValue("c1"), WAF: &wafModel{}}
+	applySecurityToModel(ctx, sec, back, &diags)
+	if back.WAF.ExclusionPathMatchType.ValueString() != "pattern" || back.WAF.RuleExclusions[0].MatchType.ValueString() != "prefix" {
+		t.Fatalf("read back match types: %+v", back.WAF)
+	}
+	got := back.WAF.TargetExclusions
+	if len(got) != 1 || got[0].Name.ValueString() != "redirect_uri" || got[0].Target.ValueString() != "ARGS" || len(got[0].RuleIDs.Elements()) != 2 {
+		t.Fatalf("read back target exclusions: %+v", got)
+	}
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+}

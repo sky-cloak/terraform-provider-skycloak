@@ -49,6 +49,8 @@ resource "skycloak_cluster_security" "production" {
       },
     ]
 
+    trusted_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24"]
+
     login_protection = {
       enabled           = true
       form_rpm          = 20
@@ -62,6 +64,20 @@ resource "skycloak_cluster_security" "production" {
     mode           = "block"
     preset         = "owasp_top_10"
     paranoia_level = 1
+
+    # In a pattern, * matches exactly one path segment.
+    exclusion_paths           = ["/realms/*/protocol/openid-connect/auth"]
+    exclusion_path_match_type = "pattern"
+
+    # Switch rules off for one named parameter only.
+    target_exclusions = [
+      {
+        rule_ids = ["931100", "931120"]
+        target   = "ARGS"
+        name     = "redirect_uri"
+        paths    = ["/realms/*/protocol/openid-connect/token"]
+      },
+    ]
   }
 
   geo_blocking = {
@@ -171,6 +187,7 @@ Optional:
 - `global_rpm` (Number) Global requests-per-minute ceiling.
 - `login_protection` (Attributes) Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is. (see [below for nested schema](#nestedatt--rate_limiting--login_protection))
 - `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.
+- `trusted_ips_or_cidrs` (Set of String) IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the rate limiting plan feature. At most 20 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/32` or narrower. A bare address is a single host, and the same host or range may not be listed twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply to them. Omit the attribute to leave the stored list as it is; set it to an empty set to clear it.
 
 <a id="nestedatt--rate_limiting--endpoint_limits"></a>
 ### Nested Schema for `rate_limiting.endpoint_limits`
@@ -213,8 +230,10 @@ Required:
 Optional:
 
 - `categories` (Attributes) Active rule categories (required when `preset` is `custom`). (see [below for nested schema](#nestedatt--waf--categories))
+- `exclusion_path_match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
 - `exclusion_paths` (List of String) URL paths exempt from inspection.
 - `rule_exclusions` (Attributes List) CRS rules to disable. (see [below for nested schema](#nestedatt--waf--rule_exclusions))
+- `target_exclusions` (Attributes List) Remove CRS rules from one named parameter, cookie or header only, optionally on given paths. The list is managed in full: removing it clears the stored exclusions. (see [below for nested schema](#nestedatt--waf--target_exclusions))
 
 <a id="nestedatt--waf--categories"></a>
 ### Nested Schema for `waf.categories`
@@ -244,4 +263,20 @@ Required:
 
 Optional:
 
+- `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
 - `paths` (List of String) Restrict the exclusion to these paths.
+
+
+<a id="nestedatt--waf--target_exclusions"></a>
+### Nested Schema for `waf.target_exclusions`
+
+Required:
+
+- `name` (String) Literal name of the parameter, cookie or header. It is not a pattern.
+- `rule_ids` (List of String) Single OWASP CRS rule IDs (digits only, no ranges) to remove from the target.
+- `target` (String) The part of the request: `ARGS`, `ARGS_GET`, `ARGS_POST`, `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` or `REQUEST_HEADERS`.
+
+Optional:
+
+- `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
+- `paths` (List of String) Restrict the exclusion to these paths. It applies to every path when omitted.
