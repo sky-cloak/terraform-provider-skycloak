@@ -184,6 +184,7 @@ Optional:
 
 - `scope` (String) How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.
 
+
 <a id="nestedatt--rate_limiting--login_protection"></a>
 ### Nested Schema for `rate_limiting.login_protection`
 
