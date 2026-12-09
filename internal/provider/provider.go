@@ -221,6 +221,7 @@ func platformResources() []func() resource.Resource {
 	return []func() resource.Resource{
 		NewProjectResource,
 		NewWorkspaceAPIKeyResource,
+		NewWorkspaceMemberResource,
 	}
 }
 
