@@ -49,6 +49,8 @@ resource "skycloak_cluster_security" "production" {
       },
     ]
 
+    trusted_ips_or_cidrs = ["192.0.2.10", "198.51.100.0/24"]
+
     login_protection = {
       enabled           = true
       form_rpm          = 20
@@ -185,6 +187,7 @@ Optional:
 - `global_rpm` (Number) Global requests-per-minute ceiling.
 - `login_protection` (Attributes) Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is. (see [below for nested schema](#nestedatt--rate_limiting--login_protection))
 - `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.
+- `trusted_ips_or_cidrs` (Set of String) IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the rate limiting plan feature. At most 20 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/32` or narrower. A bare address is a single host, and the same host or range may not be listed twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply to them. Omit the attribute to leave the stored list as it is; set it to an empty set to clear it.
 
 <a id="nestedatt--rate_limiting--endpoint_limits"></a>
 ### Nested Schema for `rate_limiting.endpoint_limits`

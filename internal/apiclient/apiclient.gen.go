@@ -2841,6 +2841,9 @@ type RateLimitingConfig struct {
 
 	// PerIpRpm Per-source-IP requests-per-minute ceiling. Must be 0 (disabled) or at least 60.
 	PerIpRpm *int `json:"per_ip_rpm,omitempty"`
+
+	// TrustedIpsOrCidrs IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the `rate_limiting` plan feature to be set. At most 20 entries. IPv4 CIDRs must be /16 or narrower and IPv6 CIDRs /32 or narrower. A bare address is a single host, and the same host or range may not appear twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply. Omit the field to keep the current list; send an empty list to clear it. Send the full list in one call.
+	TrustedIpsOrCidrs *[]string `json:"trusted_ips_or_cidrs,omitempty"`
 }
 
 // Realm Realm details.
