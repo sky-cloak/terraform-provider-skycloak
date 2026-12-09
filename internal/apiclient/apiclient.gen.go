@@ -2493,6 +2493,19 @@ type LoginInternationalizationConfig struct {
 	SupportedLocales []string `json:"supported_locales" validate:"dive,bcp47_language_tag"`
 }
 
+// LoginProtectionConfig Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting. It needs the `rate_limiting` plan feature and is enforced only while `rate_limiting.enabled` is true. Off until turned on. Omit the block from a rate limiting update to keep the stored setting.
+type LoginProtectionConfig struct {
+	// AuthorizationRpm Requests per minute per client IP for the authorization endpoint. Defaults to 120 when omitted.
+	AuthorizationRpm *int `json:"authorization_rpm,omitempty"`
+	Enabled          bool `json:"enabled"`
+
+	// ExcludedRealms Realm names that Login protection does not count.
+	ExcludedRealms *[]string `json:"excluded_realms,omitempty"`
+
+	// FormRpm Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. Defaults to 20 when omitted.
+	FormRpm *int `json:"form_rpm,omitempty"`
+}
+
 // MachineToMachineAnalytics Machine-to-machine (client credentials grant) authentication analytics.
 type MachineToMachineAnalytics struct {
 	ClientLoginTrends []EventTimeSeriesPoint `json:"client_login_trends"`
@@ -2806,6 +2819,9 @@ type RateLimitingConfig struct {
 
 	// GlobalRpm Global requests-per-minute ceiling across all clients.
 	GlobalRpm *int `json:"global_rpm,omitempty"`
+
+	// LoginProtection Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting. It needs the `rate_limiting` plan feature and is enforced only while `rate_limiting.enabled` is true. Off until turned on. Omit the block from a rate limiting update to keep the stored setting.
+	LoginProtection *LoginProtectionConfig `json:"login_protection,omitempty"`
 
 	// PerIpRpm Per-source-IP requests-per-minute ceiling. Must be 0 (disabled) or at least 60.
 	PerIpRpm *int `json:"per_ip_rpm,omitempty"`

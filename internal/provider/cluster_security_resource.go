@@ -49,10 +49,18 @@ type endpointLimitModel struct {
 }
 
 type rateLimitingModel struct {
-	Enabled        types.Bool           `tfsdk:"enabled"`
-	GlobalRPM      types.Int64          `tfsdk:"global_rpm"`
-	PerIPRPM       types.Int64          `tfsdk:"per_ip_rpm"`
-	EndpointLimits []endpointLimitModel `tfsdk:"endpoint_limits"`
+	Enabled         types.Bool            `tfsdk:"enabled"`
+	GlobalRPM       types.Int64           `tfsdk:"global_rpm"`
+	PerIPRPM        types.Int64           `tfsdk:"per_ip_rpm"`
+	EndpointLimits  []endpointLimitModel  `tfsdk:"endpoint_limits"`
+	LoginProtection *loginProtectionModel `tfsdk:"login_protection"`
+}
+
+type loginProtectionModel struct {
+	Enabled          types.Bool  `tfsdk:"enabled"`
+	FormRPM          types.Int64 `tfsdk:"form_rpm"`
+	AuthorizationRPM types.Int64 `tfsdk:"authorization_rpm"`
+	ExcludedRealms   types.Set   `tfsdk:"excluded_realms"`
 }
 
 type wafCategoriesModel struct {
@@ -184,6 +192,30 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 									MarkdownDescription: "How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.",
 									Validators:          []validator.String{stringvalidator.OneOf("per_ip", "shared")},
 								},
+							},
+						},
+					},
+					"login_protection": schema.SingleNestedAttribute{
+						Optional:            true,
+						MarkdownDescription: "Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is.",
+						Attributes: map[string]schema.Attribute{
+							"enabled": schema.BoolAttribute{Required: true, MarkdownDescription: "Whether Login protection is enabled."},
+							"form_rpm": schema.Int64Attribute{
+								Optional:            true,
+								Computed:            true,
+								MarkdownDescription: "Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. The server default is `20`.",
+								Validators:          []validator.Int64{int64validator.AtLeast(1)},
+							},
+							"authorization_rpm": schema.Int64Attribute{
+								Optional:            true,
+								Computed:            true,
+								MarkdownDescription: "Requests per minute per client IP for the authorization endpoint. The server default is `120`.",
+								Validators:          []validator.Int64{int64validator.AtLeast(1)},
+							},
+							"excluded_realms": schema.SetAttribute{
+								Optional:            true,
+								ElementType:         types.StringType,
+								MarkdownDescription: "Names of realms that Login protection does not count.",
 							},
 						},
 					},

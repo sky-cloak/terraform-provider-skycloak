@@ -26621,6 +26621,27 @@ components:
         - dropdown
         - text_labels
         - flags
+    LoginProtectionConfig:
+      type: object
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+        form_rpm:
+          type: integer
+          minimum: 1
+          description: Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. Defaults to 20 when omitted.
+        authorization_rpm:
+          type: integer
+          minimum: 1
+          description: Requests per minute per client IP for the authorization endpoint. Defaults to 120 when omitted.
+        excluded_realms:
+          type: array
+          items:
+            type: string
+          description: Realm names that Login protection does not count.
+      description: Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting. It needs the `rate_limiting` plan feature and is enforced only while `rate_limiting.enabled` is true. Off until turned on. Omit the block from a rate limiting update to keep the stored setting.
     LogLevel:
       type: string
       enum:
@@ -27367,6 +27388,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EndpointRateLimit'
+        login_protection:
+          $ref: '#/components/schemas/LoginProtectionConfig'
     Realm:
       type: object
       required:

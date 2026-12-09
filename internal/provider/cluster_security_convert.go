@@ -42,6 +42,22 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, skycloak.EndpointLimit{Path: e.Path.ValueString(), RPM: e.RPM.ValueInt64(), Scope: e.Scope.ValueString()})
 		}
+		if lp := rl.LoginProtection; lp != nil {
+			cfg := &skycloak.LoginProtection{Enabled: lp.Enabled.ValueBool()}
+			if !lp.FormRPM.IsNull() && !lp.FormRPM.IsUnknown() {
+				v := lp.FormRPM.ValueInt64()
+				cfg.FormRPM = &v
+			}
+			if !lp.AuthorizationRPM.IsNull() && !lp.AuthorizationRPM.IsUnknown() {
+				v := lp.AuthorizationRPM.ValueInt64()
+				cfg.AuthorizationRPM = &v
+			}
+			if !lp.ExcludedRealms.IsNull() && !lp.ExcludedRealms.IsUnknown() {
+				cfg.ExcludedRealms = []string{}
+				diags.Append(lp.ExcludedRealms.ElementsAs(ctx, &cfg.ExcludedRealms, false)...)
+			}
+			out.LoginProtection = cfg
+		}
 		sec.RateLimiting = out
 	}
 
@@ -122,6 +138,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, endpointLimitModel{Path: types.StringValue(e.Path), RPM: types.Int64Value(e.RPM), Scope: types.StringValue(e.Scope)})
 		}
+		out.LoginProtection = loginProtectionToModel(ctx, rl.LoginProtection, prior, diags)
 		m.RateLimiting = out
 	} else {
 		m.RateLimiting = nil
@@ -202,4 +219,34 @@ func perIPRPMToModel(v *int64, prior *rateLimitingModel) types.Int64 {
 		return types.Int64Value(0)
 	}
 	return types.Int64Null()
+}
+
+// loginProtectionToModel maps the Login protection block read from the API.
+// The block is only reflected into state when the configuration manages it, so
+// a stored setting the configuration omits never surfaces as drift. Limits the
+// server leaves out stay null.
+func loginProtectionToModel(ctx context.Context, lp *skycloak.LoginProtection, prior *rateLimitingModel, diags *diag.Diagnostics) *loginProtectionModel {
+	if lp == nil || prior == nil || prior.LoginProtection == nil {
+		return nil
+	}
+	out := &loginProtectionModel{Enabled: types.BoolValue(lp.Enabled), FormRPM: types.Int64Null(), AuthorizationRPM: types.Int64Null()}
+	if lp.FormRPM != nil {
+		out.FormRPM = types.Int64Value(*lp.FormRPM)
+	}
+	if lp.AuthorizationRPM != nil {
+		out.AuthorizationRPM = types.Int64Value(*lp.AuthorizationRPM)
+	}
+	prev := prior.LoginProtection.ExcludedRealms
+	switch {
+	case len(lp.ExcludedRealms) > 0:
+		v, d := types.SetValueFrom(ctx, types.StringType, lp.ExcludedRealms)
+		diags.Append(d...)
+		out.ExcludedRealms = v
+	case !prev.IsNull() && !prev.IsUnknown() && len(prev.Elements()) == 0:
+		// An empty set in the configuration stays an empty set rather than null.
+		out.ExcludedRealms = types.SetValueMust(types.StringType, []attr.Value{})
+	default:
+		out.ExcludedRealms = types.SetNull(types.StringType)
+	}
+	return out
 }

@@ -48,6 +48,13 @@ resource "skycloak_cluster_security" "production" {
         scope = "per_ip"
       },
     ]
+
+    login_protection = {
+      enabled           = true
+      form_rpm          = 20
+      authorization_rpm = 120
+      excluded_realms   = ["internal"]
+    }
   }
 
   waf = {
@@ -162,6 +169,7 @@ Optional:
 
 - `endpoint_limits` (Attributes List) Per-path request limits. A path is matched exactly, ignoring the query string. (see [below for nested schema](#nestedatt--rate_limiting--endpoint_limits))
 - `global_rpm` (Number) Global requests-per-minute ceiling.
+- `login_protection` (Attributes) Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is. (see [below for nested schema](#nestedatt--rate_limiting--login_protection))
 - `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.
 
 <a id="nestedatt--rate_limiting--endpoint_limits"></a>
@@ -175,6 +183,19 @@ Required:
 Optional:
 
 - `scope` (String) How the limit counts requests: `per_ip` counts each client IP separately, `shared` counts all clients together. Defaults to `per_ip`.
+
+<a id="nestedatt--rate_limiting--login_protection"></a>
+### Nested Schema for `rate_limiting.login_protection`
+
+Required:
+
+- `enabled` (Boolean) Whether Login protection is enabled.
+
+Optional:
+
+- `authorization_rpm` (Number) Requests per minute per client IP for the authorization endpoint. The server default is `120`.
+- `excluded_realms` (Set of String) Names of realms that Login protection does not count.
+- `form_rpm` (Number) Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. The server default is `20`.
 
 
 

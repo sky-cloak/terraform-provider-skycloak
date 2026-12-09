@@ -33,6 +33,13 @@ resource "skycloak_cluster_security" "production" {
         scope = "per_ip"
       },
     ]
+
+    login_protection = {
+      enabled           = true
+      form_rpm          = 20
+      authorization_rpm = 120
+      excluded_realms   = ["internal"]
+    }
   }
 
   waf = {
