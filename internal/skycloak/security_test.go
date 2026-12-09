@@ -261,6 +261,20 @@ func TestClusterSecurityIPAccessEnabledAndDenyList(t *testing.T) {
 			want:    []string{`"enabled":false`, `"deny_ips_or_cidrs":["192.0.2.10"]`},
 		},
 		{
+			name:    "a given deny list replaces the stored one",
+			current: `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`,
+			desired: &IPAccessControl{DenyIPsOrCIDRs: []string{"198.51.100.0/24", "2001:db8::/32"}},
+			want:    []string{`"enabled":true`, `"deny_ips_or_cidrs":["198.51.100.0/24","2001:db8::/32"]`},
+			notWant: []string{"192.0.2.10"},
+		},
+		{
+			name:    "an empty deny list is sent as [] and clears the stored one",
+			current: `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`,
+			desired: &IPAccessControl{DenyIPsOrCIDRs: []string{}},
+			want:    []string{`"deny_ips_or_cidrs":[]`},
+			notWant: []string{"192.0.2.10"},
+		},
+		{
 			name:    "no desired section still carries the stored switch and list",
 			current: `{"ip_access_control":{"enabled":true,"path_rules":[],"deny_ips_or_cidrs":["192.0.2.10"]}}`,
 			want:    []string{`"enabled":true`, `"deny_ips_or_cidrs":["192.0.2.10"]`},

@@ -14,8 +14,12 @@ import (
 func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag.Diagnostics) *skycloak.ClusterSecurity {
 	sec := &skycloak.ClusterSecurity{}
 
-	if len(m.IPAccessControl) > 0 || (!m.IPAccessControlEnabled.IsNull() && !m.IPAccessControlEnabled.IsUnknown()) {
-		ipc := &skycloak.IPAccessControl{}
+	{
+		// The deny list is always sent: a removed attribute sends [].
+		ipc := &skycloak.IPAccessControl{DenyIPsOrCIDRs: []string{}}
+		if !m.DenyIPsOrCIDRs.IsNull() && !m.DenyIPsOrCIDRs.IsUnknown() {
+			diags.Append(m.DenyIPsOrCIDRs.ElementsAs(ctx, &ipc.DenyIPsOrCIDRs, false)...)
+		}
 		if !m.IPAccessControlEnabled.IsNull() && !m.IPAccessControlEnabled.IsUnknown() {
 			enabled := m.IPAccessControlEnabled.ValueBool()
 			ipc.Enabled = &enabled
@@ -88,6 +92,21 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 
 	m.IPAccessControl = nil
 	m.IPAccessControlEnabled = types.BoolValue(sec.IPAccessControl != nil && sec.IPAccessControl.Enabled != nil && *sec.IPAccessControl.Enabled)
+	var deny []string
+	if sec.IPAccessControl != nil {
+		deny = sec.IPAccessControl.DenyIPsOrCIDRs
+	}
+	switch {
+	case len(deny) > 0:
+		v, d := types.SetValueFrom(ctx, types.StringType, deny)
+		diags.Append(d...)
+		m.DenyIPsOrCIDRs = v
+	case !m.DenyIPsOrCIDRs.IsNull() && !m.DenyIPsOrCIDRs.IsUnknown() && len(m.DenyIPsOrCIDRs.Elements()) == 0:
+		// An empty set in the configuration stays an empty set rather than null.
+		m.DenyIPsOrCIDRs = types.SetValueMust(types.StringType, []attr.Value{})
+	default:
+		m.DenyIPsOrCIDRs = types.SetNull(types.StringType)
+	}
 	if sec.IPAccessControl != nil {
 		for _, r := range sec.IPAccessControl.PathRules {
 			m.IPAccessControl = append(m.IPAccessControl, ipPathRuleModel{

@@ -59,6 +59,9 @@ func (a *securityAPI) sentEnabled(t *testing.T) any {
 
 func securityResourceState(t *testing.T, m clusterSecurityModel) tfsdk.State {
 	t.Helper()
+	if m.DenyIPsOrCIDRs.ElementType(context.Background()) == nil {
+		m.DenyIPsOrCIDRs = types.SetNull(types.StringType)
+	}
 	var sr resource.SchemaResponse
 	(&clusterSecurityResource{}).Schema(context.Background(), resource.SchemaRequest{}, &sr)
 	state := tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(context.Background()), nil)}
@@ -161,13 +164,19 @@ func TestClusterSecurityResourceIPAccessSwitchLifecycle(t *testing.T) {
 		t.Fatalf("true must be sent and stored: %v", api.lastPUT)
 	}
 
-	// The stored deny list is carried through every write.
+	// A plan without the attribute clears the stored deny list with [].
 	ip := api.lastPUT["ip_access_control"].(map[string]any)
-	if deny, _ := ip["deny_ips_or_cidrs"].([]any); len(deny) != 1 || deny[0] != "192.0.2.10" {
-		t.Fatalf("stored deny list must be kept: %v", ip)
+	if deny, ok := ip["deny_ips_or_cidrs"].([]any); !ok || len(deny) != 0 {
+		t.Fatalf("removed deny list must send []: %v", ip)
+	}
+	if !got.DenyIPsOrCIDRs.IsNull() {
+		t.Fatalf("cleared deny list must read back as null: %v", got.DenyIPsOrCIDRs)
 	}
 
 	// Destroy turns the switch off and keeps the deny list.
+	api.stored = map[string]any{"ip_access_control": map[string]any{
+		"enabled": true, "path_rules": []any{}, "deny_ips_or_cidrs": []any{"192.0.2.10"},
+	}}
 	deleted := resource.DeleteResponse{State: read.State}
 	r.Delete(ctx, resource.DeleteRequest{State: read.State}, &deleted)
 	if deleted.Diagnostics.HasError() {

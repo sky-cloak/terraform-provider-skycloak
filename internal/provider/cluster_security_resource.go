@@ -110,6 +110,7 @@ type clusterSecurityModel struct {
 	ClusterID              types.String        `tfsdk:"cluster_id"`
 	IPAccessControl        []ipPathRuleModel   `tfsdk:"ip_access_control"`
 	IPAccessControlEnabled types.Bool          `tfsdk:"ip_access_control_enabled"`
+	DenyIPsOrCIDRs         types.Set           `tfsdk:"deny_ips_or_cidrs"`
 	RateLimiting           *rateLimitingModel  `tfsdk:"rate_limiting"`
 	WAF                    *wafModel           `tfsdk:"waf"`
 	GeoBlocking            *geoBlockingModel   `tfsdk:"geo_blocking"`
@@ -149,8 +150,14 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 			"ip_access_control_enabled": schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Whether IP access control is on. When it is off, the path rules and the cluster deny list are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.",
+				MarkdownDescription: "Whether IP access control is on. When it is off, the path rules and `deny_ips_or_cidrs` are stored but not enforced. When unset, the stored value is kept; setting `ip_access_control` rules with it unset turns it on. It cannot be `false` while `ip_access_control` has path rules. Removing all path rules with it unset leaves it on; set it to `false` to turn it off.",
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"deny_ips_or_cidrs": schema.SetAttribute{
+				Optional:            true,
+				ElementType:         types.StringType,
+				Validators:          []validator.Set{denyListEntries()},
+				MarkdownDescription: "IPv4 and IPv6 addresses and CIDRs blocked on every path of the cluster. It only applies while IP access control is on (see `ip_access_control_enabled`). The list is managed in full: a deny list stored outside Terraform is cleared on the next apply unless it is declared here, and removing the attribute clears it. At most 1000 entries. `0.0.0.0/0` and `::/0` are rejected, IPv4 CIDRs must be `/8` or narrower and IPv6 CIDRs `/32` or narrower. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form.",
 			},
 			"rate_limiting": schema.SingleNestedAttribute{
 				Optional:            true,
