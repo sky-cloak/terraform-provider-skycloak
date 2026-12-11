@@ -14,6 +14,15 @@ import (
 // the version it is taken to, skipping when they are not configured. The
 // target must be at least two versions above the start so that the path has
 // more than one step.
+//
+// The tests read two environment variables:
+//
+//	SKYCLOAK_ACCEPTANCE_UPGRADE_FROM  the version a throwaway cluster starts on
+//	SKYCLOAK_ACCEPTANCE_UPGRADE_TO    the version it is taken to
+//
+// TestAccClusterUpgradePathRefused needs the path between the two to cross a
+// breaking change or a major version, so that it is refused without
+// upgrade_force. Without both variables every upgrade path test skips.
 func testAccUpgradeVersions(t *testing.T) (from, to string) {
 	t.Helper()
 	from, to = os.Getenv("SKYCLOAK_ACCEPTANCE_UPGRADE_FROM"), os.Getenv("SKYCLOAK_ACCEPTANCE_UPGRADE_TO")

@@ -5,6 +5,7 @@ on:
   pull_request:
   schedule:
     - cron: "0 6 * * *" # daily read-only acceptance smoke against dev
+    - cron: "0 3 * * 0" # weekly upgrade path acceptance tests against dev
   workflow_dispatch:
     inputs:
       test_run:
@@ -146,4 +147,4 @@ jobs:
           SKYCLOAK_ACCEPTANCE_UPGRADE_FROM: ${{ vars.SKYCLOAK_ACCEPTANCE_UPGRADE_FROM }}
           SKYCLOAK_ACCEPTANCE_UPGRADE_TO: ${{ vars.SKYCLOAK_ACCEPTANCE_UPGRADE_TO }}
           SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT_PASSWORD: ${{ secrets.SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT_PASSWORD }}
-        run: go test ./internal/provider/... -v -timeout 120m -run "${{ inputs.test_run || 'TestAccSmoke' }}"
+        run: go test ./internal/provider/... -v -timeout 120m -run "${{ inputs.test_run || (github.event.schedule == '0 3 * * 0' && 'TestAccClusterUpgradePath' || 'TestAccSmoke') }}"

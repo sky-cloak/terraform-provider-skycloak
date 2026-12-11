@@ -399,6 +399,11 @@ func (r *clusterResource) runUpgradePath(ctx context.Context, plan clusterModel,
 		for _, p := range paths {
 			if p.Active() && p.TargetVersion == target {
 				run = p
+				if p.Timing != timing || p.Force != plan.UpgradeForce.ValueBool() {
+					diags.AddAttributeWarning(path.Root("target_version"), "Following the active upgrade path",
+						fmt.Sprintf("A path to %s is already running with timing %q and force %t, so those settings apply instead of the planned upgrade_timing %q and upgrade_force %t.",
+							target, p.Timing, p.Force, timing, plan.UpgradeForce.ValueBool()))
+				}
 				timing = p.Timing
 				break
 			}
