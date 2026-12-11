@@ -35,7 +35,6 @@ Acceptance tests create real clusters — run them against a **disposable dev wo
 | `SKYCLOAK_API_KEY` | secret `SKYCLOAK_ACCEPTANCE_TEST_DEV_API_KEY` | everything (tests skip without it) |
 | `SKYCLOAK_ENDPOINT` | secret `SKYCLOAK_ACCEPTANCE_TEST_DEV_ENDPOINT` | everything — **an empty value falls back to production**, where a dev key 401s |
 | `SKYCLOAK_ACCEPTANCE_CLUSTER_ID` | variable | tests that need an existing cluster, rather than provisioning one |
-| `SKYCLOAK_ACCEPTANCE_UPGRADE_FROM`, `SKYCLOAK_ACCEPTANCE_UPGRADE_TO` | variable | the version a throwaway cluster starts on and the later version the upgrade path tests take it to; the path must cross a breaking change or a major version for the refusal test |
 | `SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT` | set by CI; a local path when running by hand | `TestAccRealmImportResource` only |
 | `SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT_B64_1` / `_B64_2` | secrets | `TestAccRealmImportResource` in CI only |
 | `SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT_PASSWORD` | secret | `TestAccRealmImportResource` only |

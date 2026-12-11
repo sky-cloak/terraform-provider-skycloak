@@ -257,6 +257,37 @@ func (r *clusterResource) Read(ctx context.Context, req resource.ReadRequest, re
 	state.Location = types.StringValue(reconcileClusterLocation(prior, cl.Location, &resp.Diagnostics))
 	resp.Diagnostics.Append(setAPILocation(ctx, resp.Private, cl.Location)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	r.warnStoppedUpgradePath(ctx, state, &resp.Diagnostics)
+}
+
+// warnStoppedUpgradePath adds a warning when the latest upgrade path to the
+// target version in state failed or was cancelled before the cluster got
+// there. A maintenance window path runs after apply returned, so this is the
+// only place its end shows.
+func (r *clusterResource) warnStoppedUpgradePath(ctx context.Context, state clusterModel, diags *diag.Diagnostics) {
+	target := state.TargetVersion.ValueString()
+	if target == "" || target == state.Version.ValueString() {
+		return
+	}
+	paths, err := r.client.ListClusterUpgradePaths(ctx, state.ID.ValueString())
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	latest := paths[0]
+	if latest.TargetVersion != target {
+		return
+	}
+	switch latest.Status {
+	case skycloak.UpgradePathFailed:
+		detail := fmt.Sprintf("The upgrade path to %s stopped on a failed step. The cluster reached %s.", target, latest.ReachedVersion)
+		if latest.FailureReason != "" {
+			detail += " " + latest.FailureReason
+		}
+		diags.AddAttributeWarning(path.Root("target_version"), "Upgrade path failed", detail)
+	case skycloak.UpgradePathCancelled:
+		diags.AddAttributeWarning(path.Root("target_version"), "Upgrade path cancelled",
+			fmt.Sprintf("The upgrade path to %s was cancelled. The cluster reached %s.", target, latest.ReachedVersion))
+	}
 }
 
 func (r *clusterResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -361,7 +392,22 @@ func (r *clusterResource) runUpgradePath(ctx context.Context, plan clusterModel,
 		timeout = d
 	}
 
-	run, err := r.client.StartClusterUpgradePath(ctx, plan.ID.ValueString(), target, timing, plan.UpgradeForce.ValueBool())
+	// A path to this target may already hold the cluster, for instance one
+	// whose wait ran out earlier: follow it instead of starting a second one.
+	var run *skycloak.UpgradePathRun
+	if paths, lerr := r.client.ListClusterUpgradePaths(ctx, plan.ID.ValueString()); lerr == nil {
+		for _, p := range paths {
+			if p.Active() && p.TargetVersion == target {
+				run = p
+				timing = p.Timing
+				break
+			}
+		}
+	}
+	var err error
+	if run == nil {
+		run, err = r.client.StartClusterUpgradePath(ctx, plan.ID.ValueString(), target, timing, plan.UpgradeForce.ValueBool())
+	}
 	if err != nil {
 		var refused *skycloak.UpgradePathRefusedError
 		if errors.As(err, &refused) {

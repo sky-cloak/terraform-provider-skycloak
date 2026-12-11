@@ -50,6 +50,7 @@ type upgradeServer struct {
 	cluster    atomic.Value
 	patched    atomic.Int32
 	startReply func(w http.ResponseWriter)
+	listBody   string
 }
 
 func newUpgradeServer(t *testing.T, clusterVersion string, reads []string) *upgradeServer {
@@ -71,6 +72,8 @@ func newUpgradeServer(t *testing.T, clusterVersion string, reads []string) *upgr
 			}
 			w.WriteHeader(202)
 			_, _ = w.Write([]byte(pathJSON("running", "26.1.0", "")))
+		case r.Method == http.MethodGet && r.URL.Path == "/clusters/"+testClusterID+"/upgrade-paths" && u.listBody != "":
+			_, _ = w.Write([]byte(u.listBody))
 		case r.Method == http.MethodGet && r.URL.Path == "/clusters/"+testClusterID+"/upgrade-paths/"+testPathID:
 			i := int(read.Add(1)) - 1
 			if i >= len(reads) {
@@ -355,5 +358,40 @@ func TestClusterModifyPlanTargetVersion(t *testing.T) {
 				t.Fatalf("unexpected detail %q", resp.Diagnostics.Errors()[0].Detail())
 			}
 		})
+	}
+}
+
+func TestUpdateFollowsActivePathToSameTarget(t *testing.T) {
+	srv := newUpgradeServer(t, "26.1.0", []string{pathJSON("running", "26.2.0", ""), pathJSON("completed", "26.3.0", "")})
+	srv.listBody = "[" + pathJSON("running", "26.2.0", "") + "]"
+	srv.cluster.Store("26.3.0")
+	got, diags := runUpdate(t, srv, baseClusterModel("26.1.0"), targetPlan("26.1.0", "26.3.0", "now"))
+	if diags.HasError() {
+		t.Fatal(errorText(diags))
+	}
+	if srv.started.Load() != 0 {
+		t.Fatalf("a second path was started %d times", srv.started.Load())
+	}
+	if got.RunningVersion.ValueString() != "26.3.0" {
+		t.Fatalf("unexpected running version %s", got.RunningVersion)
+	}
+}
+
+func TestReadWarnsOfStoppedPath(t *testing.T) {
+	srv := newUpgradeServer(t, "26.2.0", []string{pathJSON("failed", "26.2.0", "step failed")})
+	srv.listBody = "[" + pathJSON("failed", "26.2.0", "step failed") + "]"
+	r := &clusterResource{client: skycloak.New(srv.URL, "sk_sc_test_aaa_bbb", "2026-03-01")}
+	state := baseClusterModel("26.2.0")
+	state.TargetVersion = types.StringValue("26.3.0")
+	var diags diag.Diagnostics
+	r.warnStoppedUpgradePath(context.Background(), state, &diags)
+	if diags.WarningsCount() != 1 || diags.HasError() {
+		t.Fatalf("expected one warning, got %v", diags)
+	}
+	state.TargetVersion = types.StringValue("26.2.0")
+	diags = diag.Diagnostics{}
+	r.warnStoppedUpgradePath(context.Background(), state, &diags)
+	if len(diags) != 0 {
+		t.Fatalf("no warning expected once the target is reached, got %v", diags)
 	}
 }

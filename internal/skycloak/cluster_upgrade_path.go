@@ -3,6 +3,7 @@ package skycloak
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ type UpgradePathRun struct {
 	InProgressVersion string
 	CancelRequested   bool
 	FailureReason     string
+	CreatedAt         time.Time
 	Steps             []UpgradePathRunStep
 }
 
@@ -54,6 +56,11 @@ func (p *UpgradePathRun) Finished() bool {
 		return true
 	}
 	return false
+}
+
+// Active reports whether the path holds the cluster: it is pending or running.
+func (p *UpgradePathRun) Active() bool {
+	return p.Status == "pending" || p.Status == "running"
 }
 
 // UpgradePathBlocker is a version that stops an upgrade path from starting.
@@ -113,6 +120,7 @@ func upgradePathRunFromAPI(p *apiclient.ClusterUpgradePathRun) *UpgradePathRun {
 		TargetVersion: string(p.TargetVersion), Timing: string(p.Timing), Force: p.Force,
 		Status: p.Status, ReachedVersion: string(p.ReachedVersion),
 		CancelRequested: boolDeref(p.CancelRequested), FailureReason: strDeref(p.FailureReason),
+		CreatedAt: p.CreatedAt,
 	}
 	if p.InProgressVersion != nil {
 		out.InProgressVersion = string(*p.InProgressVersion)
@@ -168,6 +176,23 @@ func (c *Client) GetClusterUpgradePathRun(ctx context.Context, clusterID, pathID
 		return nil, statusError(resp.HTTPResponse, resp.Body)
 	}
 	return upgradePathRunFromAPI(resp.JSON200), nil
+}
+
+// ListClusterUpgradePaths returns the upgrade paths of a cluster, newest first.
+func (c *Client) ListClusterUpgradePaths(ctx context.Context, clusterID string) ([]*UpgradePathRun, error) {
+	resp, err := c.gen.ListClusterUpgradePathsWithResponse(ctx, cid(clusterID), &apiclient.ListClusterUpgradePathsParams{APIVersion: c.ver()})
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil {
+		return nil, statusError(resp.HTTPResponse, resp.Body)
+	}
+	out := make([]*UpgradePathRun, 0, len(*resp.JSON200))
+	for i := range *resp.JSON200 {
+		out = append(out, upgradePathRunFromAPI(&(*resp.JSON200)[i]))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
 }
 
 // WaitForClusterUpgradePath polls a path every interval until it ends. It

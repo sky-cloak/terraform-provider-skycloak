@@ -127,6 +127,12 @@ func TestAccClusterUpgradePathTimeout(t *testing.T) {
 				Config:      testAccUpgradeClusterConfig("tf-acc-upgrade-timeout", fmt.Sprintf("  target_version  = %q\n  upgrade_force   = true\n  upgrade_timeout = \"1s\"", to)),
 				ExpectError: regexp.MustCompile(`did not finish in time`),
 			},
+			{
+				// The path is still running: apply follows it to the target so the
+				// cluster is idle when it is destroyed.
+				Config: testAccUpgradeClusterConfig("tf-acc-upgrade-timeout", fmt.Sprintf("  target_version  = %q\n  upgrade_force   = true\n  upgrade_timeout = \"2h\"", to)),
+				Check:  resource.TestCheckResourceAttr("skycloak_cluster.test", "running_version", to),
+			},
 		},
 	})
 }
