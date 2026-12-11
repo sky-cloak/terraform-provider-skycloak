@@ -68,7 +68,7 @@ func TestStartClusterUpgradePathOmitsForceWhenOff(t *testing.T) {
 }
 
 func TestStartClusterUpgradePathRefused(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(422)
 		_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unprocessable","status":422,"detail":"2 versions block the path",` +
@@ -95,7 +95,7 @@ func TestStartClusterUpgradePathRefused(t *testing.T) {
 }
 
 func TestStartClusterUpgradePathConflict(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(409)
 		_, _ = w.Write([]byte(`{"title":"Conflict","status":409,"detail":"the cluster already has an active upgrade path"}`))
@@ -135,7 +135,7 @@ func TestWaitForClusterUpgradePath(t *testing.T) {
 }
 
 func TestWaitForClusterUpgradePathTimeoutKeepsLastRead(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, upgradePathBody("running", "26.2.0"))
 	}))
 	defer srv.Close()
