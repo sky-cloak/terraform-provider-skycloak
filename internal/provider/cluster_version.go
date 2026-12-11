@@ -48,25 +48,34 @@ func isVersionDowngrade(configured, current string) bool {
 	return false
 }
 
-// ModifyPlan refuses a version lower than the one the cluster runs, which the
-// API would reject at apply.
+// ModifyPlan refuses a version or target version lower than the one the cluster
+// runs, which the API would reject at apply.
 func (r *clusterResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
 	}
-	var configured, current types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("version"), &configured)...)
+	var current types.String
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("version"), &current)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if configured.IsNull() || configured.IsUnknown() || current.IsNull() || current.IsUnknown() {
+	if current.IsNull() || current.IsUnknown() {
 		return
 	}
-	if isVersionDowngrade(configured.ValueString(), current.ValueString()) {
-		resp.Diagnostics.AddAttributeError(path.Root("version"),
-			"Keycloak version cannot be lowered",
-			fmt.Sprintf("The configured version %q is lower than the cluster's current version %q, and a Keycloak version cannot be downgraded. Set version to %q or higher.",
-				configured.ValueString(), current.ValueString(), current.ValueString()))
+	for _, name := range []string{"version", "target_version"} {
+		var configured types.String
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(name), &configured)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if configured.IsNull() || configured.IsUnknown() {
+			continue
+		}
+		if isVersionDowngrade(configured.ValueString(), current.ValueString()) {
+			resp.Diagnostics.AddAttributeError(path.Root(name),
+				"Keycloak version cannot be lowered",
+				fmt.Sprintf("The configured %s %q is lower than the cluster's current version %q, and a Keycloak version cannot be downgraded. Set %s to %q or higher.",
+					name, configured.ValueString(), current.ValueString(), name, current.ValueString()))
+		}
 	}
 }
