@@ -2,15 +2,20 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/boolvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
@@ -18,6 +23,14 @@ import (
 
 // createTimeout bounds the wait for a new cluster to become available.
 const createTimeout = 30 * time.Minute
+
+// defaultUpgradeTimeout bounds the wait for an upgrade path with timing now
+// when upgrade_timeout is not set.
+const defaultUpgradeTimeout = time.Hour
+
+// upgradePollInterval is how often a running upgrade path is read while apply
+// waits for it. A variable so tests can shorten it.
+var upgradePollInterval = 15 * time.Second
 
 var (
 	_ resource.Resource                = (*clusterResource)(nil)
@@ -45,6 +58,11 @@ type clusterModel struct {
 	Status             types.String `tfsdk:"status"`
 	URL                types.String `tfsdk:"url"`
 	AutoUpgradeEnabled types.Bool   `tfsdk:"auto_upgrade_enabled"`
+	TargetVersion      types.String `tfsdk:"target_version"`
+	RunningVersion     types.String `tfsdk:"running_version"`
+	UpgradeTiming      types.String `tfsdk:"upgrade_timing"`
+	UpgradeForce       types.Bool   `tfsdk:"upgrade_force"`
+	UpgradeTimeout     types.String `tfsdk:"upgrade_timeout"`
 }
 
 func (r *clusterResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -74,8 +92,48 @@ func (r *clusterResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				MarkdownDescription: "Instance size (`small`, `medium`, `large`).",
 			},
 			"version": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Keycloak version, e.g. `26.1`. A version lower than the one the cluster runs is refused at plan time, because a Keycloak version cannot be downgraded. This includes a cluster that automatic upgrades moved above the configured version: set the version to the current one or higher.",
+				Optional: true,
+				Computed: true,
+				MarkdownDescription: "Keycloak version, e.g. `26.1`. A version lower than the one the cluster runs is refused at plan time, because a Keycloak version cannot be downgraded. This includes a cluster that automatic upgrades moved above the configured version: set the version to the current one or higher. " +
+					"Set either `version` or `target_version`. When `target_version` is used, leave this out: it is then read back as the version the cluster runs.",
+				Validators: []validator.String{
+					stringvalidator.ExactlyOneOf(path.MatchRoot("target_version")),
+				},
+			},
+			"target_version": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "Keycloak version the cluster should end on. When it differs from the version the cluster runs, the cluster is taken there one version at a time, running every version of the upgrade path in order, either right away or one step per maintenance window (see `upgrade_timing`). " +
+					"Use it instead of `version`. A new cluster is created on this version. A version lower than the one the cluster runs is refused at plan time.",
+			},
+			"running_version": schema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Keycloak version the cluster runs now. With a `target_version` that is not reached yet, it differs from the target.",
+			},
+			"upgrade_timing": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "When each step of the path to `target_version` runs: `now` starts each step as soon as the previous one is complete, and apply waits until the cluster is on the target (see `upgrade_timeout`). " +
+					"`maintenance_window` runs one step per maintenance window, and apply returns once the path is accepted. Defaults to `now`. It is used when `target_version` changes.",
+				Validators: []validator.String{
+					stringvalidator.OneOf(skycloak.UpgradeTimingNow, skycloak.UpgradeTimingMaintenanceWindow),
+					stringvalidator.AlsoRequires(path.MatchRoot("target_version")),
+				},
+			},
+			"upgrade_force": schema.BoolAttribute{
+				Optional: true,
+				MarkdownDescription: "Accept breaking changes and major version jumps on the path to `target_version`. Without it, a path that crosses either is refused and the blocking versions are listed. " +
+					"It does not override an incompatible extension or an inactive version. Defaults to `false`. A forced path can cross breaking changes with no rollback once the database has migrated.",
+				Validators: []validator.Bool{
+					boolvalidator.AlsoRequires(path.MatchRoot("target_version")),
+				},
+			},
+			"upgrade_timeout": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "How long apply waits for the cluster to reach `target_version` with `upgrade_timing` set to `now`, as a duration such as `90m` or `2h`. Defaults to `1h`. " +
+					"When it runs out, apply fails naming the version the cluster reached; the path keeps running. It is not used with `maintenance_window`.",
+				Validators: []validator.String{
+					durationValidator{},
+					stringvalidator.AlsoRequires(path.MatchRoot("target_version")),
+				},
 			},
 			"location": schema.StringAttribute{
 				Required: true,
@@ -134,12 +192,17 @@ func (r *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 
+	// A new cluster starts on the target version: there is no path to walk.
+	version := plan.Version.ValueString()
+	if plan.TargetVersion.ValueString() != "" {
+		version = plan.TargetVersion.ValueString()
+	}
 	autoUpgrade := plan.AutoUpgradeEnabled.ValueBool()
 	created, err := r.client.CreateCluster(ctx, skycloak.CreateClusterRequest{
 		Name:               plan.Name.ValueString(),
 		Type:               plan.Type.ValueString(),
 		Size:               plan.Size.ValueString(),
-		Version:            plan.Version.ValueString(),
+		Version:            version,
 		Location:           plan.Location.ValueString(),
 		Site:               plan.Site.ValueString(),
 		AutoUpgradeEnabled: &autoUpgrade,
@@ -194,6 +257,37 @@ func (r *clusterResource) Read(ctx context.Context, req resource.ReadRequest, re
 	state.Location = types.StringValue(reconcileClusterLocation(prior, cl.Location, &resp.Diagnostics))
 	resp.Diagnostics.Append(setAPILocation(ctx, resp.Private, cl.Location)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	r.warnStoppedUpgradePath(ctx, state, &resp.Diagnostics)
+}
+
+// warnStoppedUpgradePath adds a warning when the latest upgrade path to the
+// target version in state failed or was cancelled before the cluster got
+// there. A maintenance window path runs after apply returned, so this is the
+// only place its end shows.
+func (r *clusterResource) warnStoppedUpgradePath(ctx context.Context, state clusterModel, diags *diag.Diagnostics) {
+	target := state.TargetVersion.ValueString()
+	if target == "" || target == state.Version.ValueString() {
+		return
+	}
+	paths, err := r.client.ListClusterUpgradePaths(ctx, state.ID.ValueString())
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	latest := paths[0]
+	if latest.TargetVersion != target {
+		return
+	}
+	switch latest.Status {
+	case skycloak.UpgradePathFailed:
+		detail := fmt.Sprintf("The upgrade path to %s stopped on a failed step. The cluster reached %s.", target, latest.ReachedVersion)
+		if latest.FailureReason != "" {
+			detail += " " + latest.FailureReason
+		}
+		diags.AddAttributeWarning(path.Root("target_version"), "Upgrade path failed", detail)
+	case skycloak.UpgradePathCancelled:
+		diags.AddAttributeWarning(path.Root("target_version"), "Upgrade path cancelled",
+			fmt.Sprintf("The upgrade path to %s was cancelled. The cluster reached %s.", target, latest.ReachedVersion))
+	}
 }
 
 func (r *clusterResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -204,25 +298,8 @@ func (r *clusterResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 
-	var updated *skycloak.Cluster
-	var err error
-	if plan.Size.Equal(state.Size) && plan.Version.Equal(state.Version) && plan.AutoUpgradeEnabled.Equal(state.AutoUpgradeEnabled) {
-		// Nothing the API can update changed: in practice this is the
-		// us <-> us-west relabel of a US West cluster, the one location change
-		// that is not a replacement. Read the cluster instead of patching it.
-		updated, err = r.client.GetCluster(ctx, plan.ID.ValueString())
-	} else {
-		size := plan.Size.ValueString()
-		version := plan.Version.ValueString()
-		autoUpgrade := plan.AutoUpgradeEnabled.ValueBool()
-		updated, err = r.client.UpdateCluster(ctx, plan.ID.ValueString(), skycloak.UpdateClusterRequest{
-			Size:               &size,
-			Version:            &version,
-			AutoUpgradeEnabled: &autoUpgrade,
-		})
-	}
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to update cluster", err.Error())
+	updated := r.applyClusterUpdate(ctx, plan, state, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -231,6 +308,43 @@ func (r *clusterResource) Update(ctx context.Context, req resource.UpdateRequest
 	plan.Location = types.StringValue(reconcileClusterLocation(planned, updated.Location, &resp.Diagnostics))
 	resp.Diagnostics.Append(setAPILocation(ctx, resp.Private, updated.Location)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// applyClusterUpdate sends the changes of an update to the API: the cluster
+// fields first, then the upgrade path when the target version changed. It
+// returns the cluster as last read.
+func (r *clusterResource) applyClusterUpdate(ctx context.Context, plan, state clusterModel, diags *diag.Diagnostics) *skycloak.Cluster {
+	// version is computed when target_version is used: an unknown plan value
+	// is not a change to send.
+	versionChanged := !plan.Version.IsUnknown() && !plan.Version.IsNull() && !plan.Version.Equal(state.Version)
+
+	var updated *skycloak.Cluster
+	var err error
+	if plan.Size.Equal(state.Size) && !versionChanged && plan.AutoUpgradeEnabled.Equal(state.AutoUpgradeEnabled) {
+		// Nothing the cluster PATCH can change is different: the us <-> us-west
+		// relabel of a US West cluster, the one location change that is not a
+		// replacement, or only the upgrade path settings. Read the cluster
+		// instead of patching it.
+		updated, err = r.client.GetCluster(ctx, plan.ID.ValueString())
+	} else {
+		size := plan.Size.ValueString()
+		autoUpgrade := plan.AutoUpgradeEnabled.ValueBool()
+		patch := skycloak.UpdateClusterRequest{Size: &size, AutoUpgradeEnabled: &autoUpgrade}
+		if versionChanged {
+			version := plan.Version.ValueString()
+			patch.Version = &version
+		}
+		updated, err = r.client.UpdateCluster(ctx, plan.ID.ValueString(), patch)
+	}
+	if err != nil {
+		diags.AddError("Unable to update cluster", err.Error())
+		return updated
+	}
+
+	if upgradePathNeeded(plan, state) {
+		updated = r.runUpgradePath(ctx, plan, updated, diags)
+	}
+	return updated
 }
 
 func (r *clusterResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -249,12 +363,139 @@ func (r *clusterResource) ImportState(ctx context.Context, req resource.ImportSt
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
+// upgradePathNeeded reports whether this update has to start an upgrade path:
+// a target version was set or changed and the cluster does not run it yet.
+func upgradePathNeeded(plan, state clusterModel) bool {
+	target := plan.TargetVersion
+	if target.IsNull() || target.IsUnknown() || target.Equal(state.TargetVersion) {
+		return false
+	}
+	return target.ValueString() != state.Version.ValueString()
+}
+
+// runUpgradePath starts the path to the planned target version and, with
+// timing now, waits until the cluster is on it. It returns the cluster as last
+// read. Failures are added to diags and name the version the cluster reached.
+func (r *clusterResource) runUpgradePath(ctx context.Context, plan clusterModel, current *skycloak.Cluster, diags *diag.Diagnostics) *skycloak.Cluster {
+	target := plan.TargetVersion.ValueString()
+	timing := plan.UpgradeTiming.ValueString()
+	if timing == "" {
+		timing = skycloak.UpgradeTimingNow
+	}
+	timeout := defaultUpgradeTimeout
+	if v := plan.UpgradeTimeout.ValueString(); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			diags.AddAttributeError(path.Root("upgrade_timeout"), "Invalid upgrade timeout", fmt.Sprintf("%q is not a positive duration.", v))
+			return current
+		}
+		timeout = d
+	}
+
+	// A path to this target may already hold the cluster, for instance one
+	// whose wait ran out earlier: follow it instead of starting a second one.
+	var run *skycloak.UpgradePathRun
+	if paths, lerr := r.client.ListClusterUpgradePaths(ctx, plan.ID.ValueString()); lerr == nil {
+		for _, p := range paths {
+			if p.Active() && p.TargetVersion == target {
+				run = p
+				if p.Timing != timing || p.Force != plan.UpgradeForce.ValueBool() {
+					diags.AddAttributeWarning(path.Root("target_version"), "Following the active upgrade path",
+						fmt.Sprintf("A path to %s is already running with timing %q and force %t, so those settings apply instead of the planned upgrade_timing %q and upgrade_force %t.",
+							target, p.Timing, p.Force, timing, plan.UpgradeForce.ValueBool()))
+				}
+				timing = p.Timing
+				break
+			}
+		}
+	}
+	var err error
+	if run == nil {
+		run, err = r.client.StartClusterUpgradePath(ctx, plan.ID.ValueString(), target, timing, plan.UpgradeForce.ValueBool())
+	}
+	if err != nil {
+		var refused *skycloak.UpgradePathRefusedError
+		if errors.As(err, &refused) {
+			detail := fmt.Sprintf("The cluster runs %s and is unchanged. %s", current.Version, refused.Error())
+			if refused.HasOverridable() && !plan.UpgradeForce.ValueBool() {
+				detail += "\nSet upgrade_force to true to accept the versions marked as accepted with force."
+			}
+			diags.AddAttributeError(path.Root("target_version"), "Upgrade path refused", detail)
+			return current
+		}
+		diags.AddAttributeError(path.Root("target_version"), "Unable to start the upgrade path", fmt.Sprintf("The cluster runs %s. %s", current.Version, err))
+		return current
+	}
+
+	if timing == skycloak.UpgradeTimingMaintenanceWindow {
+		// The steps run one per maintenance window: the path is accepted, and
+		// later plans show no change while it runs.
+		return current
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	final, err := r.client.WaitForClusterUpgradePath(waitCtx, plan.ID.ValueString(), run.ID, upgradePollInterval)
+	if final == nil {
+		final = run
+	}
+	reached := final.ReachedVersion
+	switch {
+	case err != nil && waitCtx.Err() != nil && ctx.Err() == nil:
+		diags.AddAttributeError(path.Root("target_version"), "Upgrade path did not finish in time",
+			fmt.Sprintf("The cluster reached %s of target %s within %s. The path keeps running; raise upgrade_timeout or check its progress in the dashboard.", reached, target, timeout))
+	case err != nil:
+		diags.AddAttributeError(path.Root("target_version"), "Unable to follow the upgrade path",
+			fmt.Sprintf("The cluster reached %s of target %s. %s", reached, target, err))
+	case final.Status == skycloak.UpgradePathFailed:
+		detail := fmt.Sprintf("The upgrade path stopped on a failed step. The cluster reached %s of target %s.", reached, target)
+		if final.FailureReason != "" {
+			detail += " " + final.FailureReason
+		}
+		diags.AddAttributeError(path.Root("target_version"), "Upgrade path failed", detail)
+	case final.Status == skycloak.UpgradePathCancelled:
+		diags.AddAttributeError(path.Root("target_version"), "Upgrade path cancelled",
+			fmt.Sprintf("The upgrade path was cancelled before the target. The cluster reached %s of target %s.", reached, target))
+	}
+	if diags.HasError() {
+		return current
+	}
+
+	updated, err := r.client.GetCluster(ctx, plan.ID.ValueString())
+	if err != nil {
+		diags.AddError("Unable to read cluster", err.Error())
+		return current
+	}
+	return updated
+}
+
+// durationValidator checks that a string is a positive Go duration.
+type durationValidator struct{}
+
+func (durationValidator) Description(context.Context) string {
+	return "value must be a positive duration such as 90m or 2h"
+}
+
+func (v durationValidator) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (durationValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	d, err := time.ParseDuration(req.ConfigValue.ValueString())
+	if err != nil || d <= 0 {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid duration",
+			fmt.Sprintf("%q is not a positive duration such as 90m or 2h.", req.ConfigValue.ValueString()))
+	}
+}
+
 func applyClusterToModel(c *skycloak.Cluster, m *clusterModel) {
 	m.ID = types.StringValue(c.ID)
 	m.Name = types.StringValue(c.Name)
 	m.Type = types.StringValue(c.Type)
 	m.Size = types.StringValue(c.Size)
 	m.Version = types.StringValue(c.Version)
+	m.RunningVersion = types.StringValue(c.Version)
 	m.Location = types.StringValue(c.Location)
 	// An empty site means the API reported none: keep it null, not "".
 	if c.Site == "" {

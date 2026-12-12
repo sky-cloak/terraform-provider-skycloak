@@ -571,6 +571,22 @@ const (
 	N20260601Beta Versions = "2026-06-01.beta"
 )
 
+// Defines values for WAFExclusionTarget.
+const (
+	ARGS                WAFExclusionTarget = "ARGS"
+	ARGSGET             WAFExclusionTarget = "ARGS_GET"
+	ARGSPOST            WAFExclusionTarget = "ARGS_POST"
+	REQUESTCOOKIES      WAFExclusionTarget = "REQUEST_COOKIES"
+	REQUESTCOOKIESNAMES WAFExclusionTarget = "REQUEST_COOKIES_NAMES"
+	REQUESTHEADERS      WAFExclusionTarget = "REQUEST_HEADERS"
+)
+
+// Defines values for WAFPathMatchType.
+const (
+	Pattern WAFPathMatchType = "pattern"
+	Prefix  WAFPathMatchType = "prefix"
+)
+
 // Defines values for WAFPreset.
 const (
 	WAFPresetCustom     WAFPreset = "custom"
@@ -2825,6 +2841,9 @@ type RateLimitingConfig struct {
 
 	// PerIpRpm Per-source-IP requests-per-minute ceiling. Must be 0 (disabled) or at least 60.
 	PerIpRpm *int `json:"per_ip_rpm,omitempty"`
+
+	// TrustedIpsOrCidrs IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the `rate_limiting` plan feature to be set. At most 20 entries. IPv4 CIDRs must be /16 or narrower and IPv6 CIDRs /32 or narrower. A bare address is a single host, and the same host or range may not appear twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply. Omit the field to keep the current list; send an empty list to clear it. Send the full list in one call.
+	TrustedIpsOrCidrs *[]string `json:"trusted_ips_or_cidrs,omitempty"`
 }
 
 // Realm Realm details.
@@ -3948,23 +3967,56 @@ type WAFConfig struct {
 	Preset        WAFPreset `json:"preset"`
 }
 
+// WAFExclusionTarget The part of a request a per-target exclusion applies to.
+type WAFExclusionTarget string
+
 // WAFExclusions defines model for WAFExclusions.
 type WAFExclusions struct {
+	// PathMatchType How exclusion paths are matched against the request path.
+	PathMatchType *WAFPathMatchType `json:"path_match_type,omitempty"`
+
 	// Paths URL paths exempt from WAF inspection.
 	Paths *[]string           `json:"paths,omitempty"`
 	Rules *[]WAFRuleExclusion `json:"rules,omitempty"`
+
+	// Targets Exclusions that remove rule IDs from one named parameter, cookie or header only. Omit the field to keep the current list; send an empty list to clear it.
+	Targets *[]WAFTargetExclusion `json:"targets,omitempty"`
 }
+
+// WAFPathMatchType How exclusion paths are matched against the request path.
+type WAFPathMatchType string
 
 // WAFPreset defines model for WAFPreset.
 type WAFPreset string
 
 // WAFRuleExclusion defines model for WAFRuleExclusion.
 type WAFRuleExclusion struct {
+	// MatchType How exclusion paths are matched against the request path.
+	MatchType *WAFPathMatchType `json:"match_type,omitempty"`
+
 	// Paths Restrict this exclusion to specific URL paths. Applies globally when omitted.
 	Paths *[]string `json:"paths,omitempty"`
 
 	// RuleIds OWASP CRS rule identifiers to disable.
 	RuleIds []string `json:"rule_ids"`
+}
+
+// WAFTargetExclusion defines model for WAFTargetExclusion.
+type WAFTargetExclusion struct {
+	// MatchType How exclusion paths are matched against the request path.
+	MatchType *WAFPathMatchType `json:"match_type,omitempty"`
+
+	// Name Literal name of the parameter, cookie or header. It is not a pattern.
+	Name string `json:"name" validate:"omitnil,max=500"`
+
+	// Paths Restrict this exclusion to specific URL paths. Applies to every path when omitted.
+	Paths *[]string `json:"paths,omitempty"`
+
+	// RuleIds Single OWASP CRS rule identifiers (digits only, no ranges) to remove from the named target.
+	RuleIds []string `json:"rule_ids"`
+
+	// Target The part of a request a per-target exclusion applies to.
+	Target WAFExclusionTarget `json:"target"`
 }
 
 // WebhookAuthorizationHeader defines model for WebhookAuthorizationHeader.
