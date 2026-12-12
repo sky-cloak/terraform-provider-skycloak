@@ -20,7 +20,11 @@ resource "skycloak_custom_extension" "magic_link" {
   version          = "1.0.0" # bump together with the jar to publish a new version
   description      = "Passwordless email login"
 
-  parameter_type = "global"
+  # Wait for the malware scan, so a rejected JAR fails the apply here and not
+  # when the extension is installed on a cluster.
+  wait_for = "scan"
+
+  parameter_type = "env"
   parameters = [
     {
       key      = "sender_email"
@@ -67,13 +71,17 @@ resource "skycloak_cluster_extension" "magic_link" {
 - `parameter_type` (String) How parameters are supplied to the extension.
 - `parameters` (Attributes List) Configuration parameter schema exposed when installing the extension. (see [below for nested schema](#nestedatt--parameters))
 - `repository_url` (String) Source repository URL.
+- `wait_for` (String) What to wait for after the JAR is uploaded or a new version is published: `none` (default) returns as soon as the API accepts the upload, `scan` waits until the malware scan is `ready`. A scan that ends `rejected` or `failed` fails the apply with the scan message, and the extension stays in state. The wait gives up after 15 minutes. If the scan fails during create, the extension stays in state but is marked for replacement on the next plan. If it fails during an update, the rejected version stays active and a new JAR or version is needed to try again. Install the extension on a cluster only once the scan is `ready`.
 
 ### Read-Only
 
+- `available_versions` (Attributes List) Versions published for this extension, newest first. The first entry is the active version. (see [below for nested schema](#nestedatt--available_versions))
 - `content_sha256` (String) SHA-256 of the uploaded JAR. Recomputed each plan; a change publishes a new version.
 - `created_at` (String) Creation timestamp (RFC 3339).
 - `id` (String) Extension ID.
-- `scan_status` (String) Malware scan result.
+- `latest_available_version` (String) The active version of the extension in the catalog, as the API reports it. Read it to follow what is published, for example when choosing the version to install.
+- `scan_message` (String) Explanation of a `rejected` or `failed` scan. Null when the scan has not ended in either.
+- `scan_status` (String) Malware scan result: `scanning`, `ready`, `rejected` or `failed`.
 - `source` (String) Extension source (always `custom` for this resource).
 - `updated_at` (String) Last update timestamp (RFC 3339).
 
@@ -100,3 +108,13 @@ Required:
 
 - `label` (String) Option label.
 - `value` (String) Option value.
+
+
+
+<a id="nestedatt--available_versions"></a>
+### Nested Schema for `available_versions`
+
+Read-Only:
+
+- `created_at` (String) When the version was published (RFC 3339). Null for the active version, whose publish time the API does not report.
+- `version` (String) Version.

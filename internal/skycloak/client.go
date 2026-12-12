@@ -1766,6 +1766,19 @@ type ExtensionInfo struct {
 	ScanStatus       string
 	CreatedAt        string
 	UpdatedAt        string
+
+	// Version is the active version. PreviousVersions lists the versions
+	// published before it, oldest first, as the API returns them.
+	Version          string
+	PreviousVersions []ExtensionVersion
+	// ScanMessage explains a rejected or failed scan.
+	ScanMessage string
+}
+
+// ExtensionVersion is a version an extension was published under.
+type ExtensionVersion struct {
+	Version   string
+	CreatedAt string
 }
 
 func nScanStatus(n nullable.Nullable[apiclient.ExtensionScanStatus]) string {
@@ -1780,7 +1793,12 @@ func nScanStatus(n nullable.Nullable[apiclient.ExtensionScanStatus]) string {
 }
 
 func extensionInfoFromAPI(e *apiclient.Extension) ExtensionInfo {
+	previous := make([]ExtensionVersion, 0, len(e.PreviousVersions))
+	for _, v := range e.PreviousVersions {
+		previous = append(previous, ExtensionVersion{Version: v.Version, CreatedAt: fmtTime(v.CreatedAt)})
+	}
 	return ExtensionInfo{
+		Version: e.Version, PreviousVersions: previous, ScanMessage: nStr(e.ScanMessage),
 		ID: e.Id.String(), Name: e.Name, Description: nStr(e.Description), Source: string(e.Source),
 		KeycloakVersions: e.KeycloakVersions, DocumentationURL: nStr(e.DocumentationUrl),
 		RepositoryURL: nStr(e.RepositoryUrl), IconURL: nStr(e.IconUrl), ParameterType: string(e.ParameterType),
