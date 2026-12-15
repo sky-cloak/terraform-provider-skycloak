@@ -31,21 +31,27 @@ var (
 )
 
 func main() {
-	spec, err := os.ReadFile(specPath)
-	if err != nil {
-		fatal(err)
-	}
-	pinData, err := os.ReadFile(pinPath)
-	if err != nil {
-		fatal(fmt.Errorf("reading the pin file %s: %w", pinPath, err))
-	}
-	out, err := generate(spec, pinData)
+	out, err := build(specPath, pinPath)
 	if err != nil {
 		fatal(err)
 	}
 	if err := os.WriteFile(outPath, out, 0o644); err != nil {
 		fatal(err)
 	}
+}
+
+// build reads the spec and the pin file at the given paths and returns the
+// contents of version.gen.go. It returns nothing on error.
+func build(spec, pin string) ([]byte, error) {
+	specData, err := os.ReadFile(spec)
+	if err != nil {
+		return nil, err
+	}
+	pinData, err := os.ReadFile(pin)
+	if err != nil {
+		return nil, fmt.Errorf("reading the pin file %s: %w", pin, err)
+	}
+	return generate(specData, pinData)
 }
 
 // generate returns the contents of version.gen.go for the pin, after checking
