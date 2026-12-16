@@ -24,6 +24,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
 )
@@ -45,6 +46,9 @@ type fakeExtensionAPI struct {
 	publishes int
 	patches   int
 	writes    int
+	// onGet, when set, runs once before the first GET that follows a write
+	// (while the scan runs), for example to publish another JAR meanwhile.
+	onGet func(a *fakeExtensionAPI)
 }
 
 func (a *fakeExtensionAPI) body() string {
@@ -103,6 +107,10 @@ func (a *fakeExtensionAPI) server(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(a.body()))
 		case r.Method == http.MethodGet && r.URL.Path == "/extensions/"+testExtensionID:
 			a.gets++
+			if hook := a.onGet; hook != nil && a.status == "scanning" {
+				a.onGet = nil
+				hook(a)
+			}
 			if a.status == "scanning" && len(a.script) > 0 {
 				a.status = a.script[0]
 				if len(a.script) > 1 {
@@ -379,7 +387,9 @@ func TestCustomExtensionUpdateWaitsOnlyWhenPublishing(t *testing.T) {
 	defer srv.Close()
 
 	// A metadata-only update must not wait.
-	if _, resp := runExtensionUpdate(t, srv.URL, extensionState(jar, sum, "1.0.0", "scan"), extensionPlan(jar, sum, "1.0.0", "scan")); resp.Diagnostics.HasError() {
+	described := extensionPlan(jar, sum, "1.0.0", "scan")
+	described.Description = types.StringValue("Passwordless login")
+	if _, resp := runExtensionUpdate(t, srv.URL, extensionState(jar, sum, "1.0.0", "scan"), described); resp.Diagnostics.HasError() {
 		t.Fatalf("diagnostics: %v", resp.Diagnostics)
 	}
 	if api.gets != 0 || api.publishes != 0 || api.patches != 1 {
@@ -774,4 +784,122 @@ func TestCustomExtensionLatestVersionFollowsTheAPI(t *testing.T) {
 	if got.Version.ValueString() != "1.0.0" {
 		t.Errorf("version = %v, the configured version must stay as it is", got.Version)
 	}
+}
+
+// concurrentPublish is an onGet hook: another client publishes version 9.9.9,
+// whose scan is already ready.
+func concurrentPublish(a *fakeExtensionAPI) {
+	a.write("9.9.9", true)
+	a.status, a.message = "ready", ""
+}
+
+func TestCustomExtensionCreateSupersededScanFails(t *testing.T) {
+	shortExtensionScanPoll(t)
+	jar, sum := extensionJar(t, "jar")
+	api := &fakeExtensionAPI{script: []string{"scanning"}, onGet: concurrentPublish}
+	srv := api.server(t)
+	defer srv.Close()
+
+	got, resp := runExtensionCreate(t, srv.URL, extensionPlan(jar, sum, "1.0.0", "scan"))
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "replaced by another publish") {
+		t.Fatalf("expected the apply to fail when another publish replaces the JAR, got %v", resp.Diagnostics)
+	}
+	if got.ID.ValueString() != testExtensionID || got.LatestVersion.ValueString() != "9.9.9" {
+		t.Errorf("the extension must stay in state with what the API holds: %+v", got)
+	}
+}
+
+// TestCustomExtensionResourceSupersededPublishIsRetried publishes another JAR
+// while an update waits for its scan. The apply must fail, and the next plan
+// must publish the configured JAR again.
+func TestCustomExtensionResourceSupersededPublishIsRetried(t *testing.T) {
+	shortExtensionScanPoll(t)
+	jar, _ := extensionJar(t, "first")
+	api := &fakeExtensionAPI{script: []string{"ready"}}
+	srv := api.server(t)
+	defer srv.Close()
+
+	addr := "skycloak_custom_extension.test"
+	scan := "  wait_for         = \"scan\"\n"
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []tfresource.TestStep{
+			{Config: extensionConfig(srv.URL, jar, "1.0.0", scan)},
+			{
+				PreConfig: func() {
+					api.mu.Lock()
+					defer api.mu.Unlock()
+					api.onGet = concurrentPublish
+				},
+				Config:      extensionConfig(srv.URL, jar, "1.1.0", scan),
+				ExpectError: regexp.MustCompile(`replaced by another publish`),
+			},
+			{
+				Config: extensionConfig(srv.URL, jar, "1.1.0", scan),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "version", "1.1.0"),
+					tfresource.TestCheckResourceAttr(addr, "latest_available_version", "1.1.0"),
+					tfresource.TestCheckResourceAttr(addr, "scan_status", "ready"),
+				),
+			},
+		},
+	})
+	if api.publishes != 2 {
+		t.Errorf("publishes = %d, want 2: the superseded one and the retry", api.publishes)
+	}
+}
+
+// TestCustomExtensionResourceLocalOnlyChangeSendsNothing changes only wait_for,
+// then only the JAR path (same bytes). Neither is held by the API, so neither
+// may write to it, and the state must stay consistent.
+func TestCustomExtensionResourceLocalOnlyChangeSendsNothing(t *testing.T) {
+	jar, _ := extensionJar(t, "same")
+	moved := filepath.Join(t.TempDir(), "moved.jar")
+	if err := os.WriteFile(moved, []byte("same"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeExtensionAPI{script: []string{"ready"}}
+	srv := api.server(t)
+	defer srv.Close()
+
+	addr := "skycloak_custom_extension.test"
+	writes := 0
+	recordWrites := func(*terraform.State) error {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		writes = api.writes
+		return nil
+	}
+	noNewWrites := func(*terraform.State) error {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if api.writes != writes {
+			return fmt.Errorf("writes = %d, want %d: a local-only change reached the API", api.writes, writes)
+		}
+		return nil
+	}
+	localUpdate := tfresource.ConfigPlanChecks{
+		PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+		PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+	}
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []tfresource.TestStep{
+			{Config: extensionConfig(srv.URL, jar, "1.0.0", ""), Check: recordWrites},
+			{
+				Config:           extensionConfig(srv.URL, jar, "1.0.0", "  wait_for         = \"scan\"\n"),
+				ConfigPlanChecks: localUpdate,
+				Check:            tfresource.ComposeAggregateTestCheckFunc(noNewWrites, tfresource.TestCheckResourceAttr(addr, "wait_for", "scan")),
+			},
+			{
+				Config:           extensionConfig(srv.URL, moved, "1.0.0", "  wait_for         = \"scan\"\n"),
+				ConfigPlanChecks: localUpdate,
+				Check:            tfresource.ComposeAggregateTestCheckFunc(noNewWrites, tfresource.TestCheckResourceAttr(addr, "jar", moved)),
+			},
+		},
+	})
 }

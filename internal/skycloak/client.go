@@ -1773,6 +1773,10 @@ type ExtensionInfo struct {
 	PreviousVersions []ExtensionVersion
 	// ScanMessage explains a rejected or failed scan.
 	ScanMessage string
+	// FileSizeBytes and OriginalJarName describe the active JAR of a custom
+	// extension; they tell a scan wait whether another publish replaced it.
+	FileSizeBytes   int64
+	OriginalJarName string
 }
 
 // ExtensionVersion is a version an extension was published under.
@@ -1803,6 +1807,7 @@ func extensionInfoFromAPI(e *apiclient.Extension) ExtensionInfo {
 		KeycloakVersions: e.KeycloakVersions, DocumentationURL: nStr(e.DocumentationUrl),
 		RepositoryURL: nStr(e.RepositoryUrl), IconURL: nStr(e.IconUrl), ParameterType: string(e.ParameterType),
 		ScanStatus: nScanStatus(e.ScanStatus), CreatedAt: fmtTime(e.CreatedAt), UpdatedAt: fmtTime(e.UpdatedAt),
+		FileSizeBytes: nInt(e.FileSizeBytes), OriginalJarName: nStr(e.OriginalJarName),
 	}
 }
 

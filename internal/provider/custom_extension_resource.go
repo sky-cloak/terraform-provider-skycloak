@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"time"
 
@@ -143,7 +145,7 @@ func (r *customExtensionResource) Schema(_ context.Context, _ resource.SchemaReq
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString(extensionWaitNone),
-				MarkdownDescription: "What to wait for after the JAR is uploaded or a new version is published: `none` (default) returns as soon as the API accepts the upload, `scan` waits until the malware scan is `ready`. A scan that ends `rejected` or `failed` fails the apply with the scan message, and the extension stays in state. The wait gives up after 15 minutes. If the scan fails during create, the extension stays in state but is marked for replacement on the next plan. If it fails during an update, the rejected version stays active and a new JAR or version is needed to try again. Install the extension on a cluster only once the scan is `ready`.",
+				MarkdownDescription: "What to wait for after the JAR is uploaded or a new version is published: `none` (default) returns as soon as the API accepts the upload, `scan` waits until the malware scan is `ready`. A scan that ends `rejected` or `failed` fails the apply with the scan message, and the extension stays in state. The wait gives up after 15 minutes; a read that fails on the network or with a 429 or 5xx is retried within that time. If another publish replaces the JAR before its scan ends, the apply fails, because the scan status from then on belongs to the other JAR; after an update the next plan publishes the configured JAR again. Changing only `wait_for` or the `jar` path (same contents) sends nothing to the API. If the scan fails during create, the extension stays in state but is marked for replacement on the next plan. If it fails during an update, the rejected version stays active and a new JAR or version is needed to try again. Install the extension on a cluster only once the scan is `ready`.",
 				Validators:          []validator.String{stringvalidator.OneOf(extensionWaitNone, extensionWaitScan)},
 			},
 			"source": schema.StringAttribute{
@@ -276,23 +278,29 @@ func (r *customExtensionResource) Create(ctx context.Context, req resource.Creat
 		resp.Diagnostics.AddError("Unable to upload extension", err.Error())
 		return
 	}
-	r.finishWrite(ctx, ext, &plan, true, &resp.Diagnostics, &resp.State)
+	r.finishWrite(ctx, ext, ext, &plan, nil, &resp.Diagnostics, &resp.State)
 }
 
-// finishWrite stores the extension an upload or update returned and, when
-// wait_for is "scan" and a new JAR was uploaded, waits for its scan first. A
-// scan that fails or does not finish still saves what the API holds before the
-// error is reported, so the extension stays tracked and nothing is leaked.
-func (r *customExtensionResource) finishWrite(ctx context.Context, ext *skycloak.ExtensionInfo, plan *customExtensionModel, uploaded bool, diags *diag.Diagnostics, state *tfsdk.State) {
-	if uploaded && plan.WaitFor.ValueString() == extensionWaitScan {
+// finishWrite stores the extension a write returned. written is what the API
+// returned for a new JAR (nil when none was uploaded); when wait_for is "scan"
+// the scan of that JAR is waited for first. A scan that fails or does not
+// finish still saves what the API holds before the error is reported, so the
+// extension stays tracked and nothing is leaked. When another publish replaced
+// the JAR during an update, prior's version and content hash are kept, so the
+// next plan publishes the configured JAR again instead of reporting no change.
+func (r *customExtensionResource) finishWrite(ctx context.Context, ext, written *skycloak.ExtensionInfo, plan, prior *customExtensionModel, diags *diag.Diagnostics, state *tfsdk.State) {
+	if written != nil && plan.WaitFor.ValueString() == extensionWaitScan {
 		waitCtx, cancel := context.WithTimeout(ctx, extensionScanTimeout)
 		defer cancel()
-		waited, err := r.client.WaitForExtensionScan(waitCtx, ext.ID)
+		waited, err := r.client.WaitForExtensionScan(waitCtx, written)
 		if waited != nil {
 			ext = waited
 		}
 		if err != nil {
 			diags.Append(applyExtensionToModel(ext, plan)...)
+			if prior != nil && errors.Is(err, skycloak.ErrExtensionSuperseded) {
+				plan.Version, plan.ContentSHA256 = prior.Version, prior.ContentSHA256
+			}
 			diags.Append(state.Set(ctx, plan)...)
 			diags.AddError("Extension scan not ready", err.Error())
 			return
@@ -335,13 +343,25 @@ func (r *customExtensionResource) Update(ctx context.Context, req resource.Updat
 
 	// A changed JAR or version publishes a new version.
 	published := plan.ContentSHA256.ValueString() != state.ContentSHA256.ValueString() || plan.Version.ValueString() != state.Version.ValueString()
+
+	// wait_for and the JAR path live only in Terraform. When nothing else
+	// changed there is nothing to send: store them and keep what the API
+	// reported last.
+	if !published && reflect.DeepEqual(plan.uploadRequest(), state.uploadRequest()) {
+		state.Jar, state.WaitFor = plan.Jar, plan.WaitFor
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		return
+	}
+
+	var written *skycloak.ExtensionInfo
 	if published {
 		jar, err := readFile(plan.Jar.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to read extension JAR", err.Error())
 			return
 		}
-		if _, err := r.client.PublishExtensionVersion(ctx, plan.ID.ValueString(), plan.Version.ValueString(), filepath.Base(plan.Jar.ValueString()), jar); err != nil {
+		written, err = r.client.PublishExtensionVersion(ctx, plan.ID.ValueString(), plan.Version.ValueString(), filepath.Base(plan.Jar.ValueString()), jar)
+		if err != nil {
 			resp.Diagnostics.AddError("Unable to publish extension version", err.Error())
 			return
 		}
@@ -352,7 +372,7 @@ func (r *customExtensionResource) Update(ctx context.Context, req resource.Updat
 		resp.Diagnostics.AddError("Unable to update extension", err.Error())
 		return
 	}
-	r.finishWrite(ctx, ext, &plan, published, &resp.Diagnostics, &resp.State)
+	r.finishWrite(ctx, ext, written, &plan, &state, &resp.Diagnostics, &resp.State)
 }
 
 func (r *customExtensionResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
