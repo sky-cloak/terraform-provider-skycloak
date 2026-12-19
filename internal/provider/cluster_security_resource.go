@@ -227,7 +227,7 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 					},
 					"login_protection": schema.SingleNestedAttribute{
 						Optional:            true,
-						MarkdownDescription: "Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is.",
+						MarkdownDescription: "Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is: a block left out of the configuration is not managed, and its stored settings stay on the server.",
 						Attributes: map[string]schema.Attribute{
 							"enabled": schema.BoolAttribute{Required: true, MarkdownDescription: "Whether Login protection is enabled."},
 							"form_rpm": schema.Int64Attribute{
@@ -249,7 +249,7 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 								Computed:            true,
 								ElementType:         types.StringType,
 								PlanModifiers:       []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
-								MarkdownDescription: "Names of realms that Login protection does not count.",
+								MarkdownDescription: "Names of realms that Login protection does not count. Removing the attribute keeps the stored list; only an empty set clears it.",
 							},
 						},
 					},

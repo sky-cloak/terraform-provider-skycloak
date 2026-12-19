@@ -11,11 +11,13 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 
@@ -327,8 +329,8 @@ func TestClusterSecurityResourceLoginProtection(t *testing.T) {
 	defer srv.Close()
 	r := &clusterSecurityResource{client: skycloak.New(srv.URL, "", "")}
 
-	// Import then refresh reads the stored block into state, so the first plan
-	// after an import shows no change.
+	// Import then refresh leaves an unmanaged block out of state, so the first
+	// plan after an import shows no change.
 	imported := resource.ImportStateResponse{State: securityResourceState(t, clusterSecurityModel{})}
 	r.ImportState(ctx, resource.ImportStateRequest{ID: securityClusterID}, &imported)
 	if imported.Diagnostics.HasError() {
@@ -340,9 +342,8 @@ func TestClusterSecurityResourceLoginProtection(t *testing.T) {
 		t.Fatal(read.Diagnostics)
 	}
 	got := securityResourceModel(t, read.State)
-	lp := got.RateLimiting.LoginProtection
-	if lp == nil || !lp.Enabled.ValueBool() || lp.FormRPM.ValueInt64() != 30 || lp.AuthorizationRPM.ValueInt64() != 200 || len(lp.ExcludedRealms.Elements()) != 1 {
-		t.Fatalf("import must read login_protection: %+v", lp)
+	if lp := got.RateLimiting.LoginProtection; lp != nil {
+		t.Fatalf("import must not read an unmanaged login_protection: %+v", lp)
 	}
 
 	// A configuration that manages the block but leaves out the limits and the
@@ -373,4 +374,124 @@ func TestClusterSecurityResourceLoginProtection(t *testing.T) {
 			t.Fatalf("an unset %s must not be sent: %v", k, sent)
 		}
 	}
+}
+
+// A change to an unrelated attribute must not make the two Login protection
+// limits unknown in the plan.
+func TestLoginProtectionLimitsKeepStateWhenUnrelatedChange(t *testing.T) {
+	ctx := context.Background()
+	var sr resource.SchemaResponse
+	(&clusterSecurityResource{}).Schema(ctx, resource.SchemaRequest{}, &sr)
+	rl := sr.Schema.Attributes["rate_limiting"].(rschema.SingleNestedAttribute)
+	lp := rl.Attributes["login_protection"].(rschema.SingleNestedAttribute).Attributes
+	for _, name := range []string{"form_rpm", "authorization_rpm"} {
+		mods := lp[name].(interface {
+			Int64PlanModifiers() []planmodifier.Int64
+		}).Int64PlanModifiers()
+		resp := &planmodifier.Int64Response{PlanValue: types.Int64Unknown()}
+		for _, mod := range mods {
+			mod.PlanModifyInt64(ctx, planmodifier.Int64Request{
+				ConfigValue: types.Int64Null(), PlanValue: resp.PlanValue, StateValue: types.Int64Value(30),
+				State: tfsdk.State{Raw: tftypes.NewValue(tftypes.String, "present")},
+			}, resp)
+		}
+		if resp.PlanValue.IsUnknown() || resp.PlanValue.ValueInt64() != 30 {
+			t.Fatalf("%s must carry the state value, got %v", name, resp.PlanValue)
+		}
+	}
+}
+
+func TestClusterSecurityLoginProtectionImportAndPlan(t *testing.T) {
+	stored := func() map[string]any {
+		return map[string]any{
+			"ip_access_control": map[string]any{"enabled": false, "path_rules": []any{}},
+			"rate_limiting": map[string]any{
+				"enabled": true, "global_rpm": 600,
+				"login_protection": map[string]any{
+					"enabled": true, "form_rpm": 30, "authorization_rpm": 200, "excluded_realms": []any{"internal"},
+				},
+			},
+		}
+	}
+	config := func(url, loginProtection string, globalRPM int) string {
+		return fmt.Sprintf(`
+provider "skycloak" {
+  endpoint = %q
+  api_key = "test"
+}
+
+resource "skycloak_cluster_security" "test" {
+  cluster_id = %q
+  rate_limiting = {
+    enabled    = true
+    global_rpm = %d
+    %s
+  }
+}
+`, url, securityClusterID, globalRPM, loginProtection)
+	}
+	const addr = "skycloak_cluster_security.test"
+	block := `login_protection = {
+      enabled           = true
+      form_rpm          = 30
+      authorization_rpm = 200
+      excluded_realms   = ["internal"]
+    }`
+
+	t.Run("import without the block in configuration", func(t *testing.T) {
+		api := &securityAPI{stored: stored()}
+		srv := api.server(t)
+		defer srv.Close()
+		unmanaged := config(srv.URL, "", 600)
+		tfresource.UnitTest(t, tfresource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []tfresource.TestStep{
+				{
+					Config:             unmanaged,
+					ResourceName:       addr,
+					ImportState:        true,
+					ImportStateId:      securityClusterID,
+					ImportStatePersist: true,
+				},
+				{
+					Config: unmanaged,
+					ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					}},
+				},
+			},
+		})
+	})
+
+	t.Run("managed block reads every field and shows no drift", func(t *testing.T) {
+		api := &securityAPI{stored: stored()}
+		srv := api.server(t)
+		defer srv.Close()
+		noChange := tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+		lp := tfjsonpath.New("rate_limiting").AtMapKey("login_protection")
+		tfresource.UnitTest(t, tfresource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []tfresource.TestStep{
+				{
+					Config: config(srv.URL, block, 600),
+					Check: tfresource.ComposeAggregateTestCheckFunc(
+						tfresource.TestCheckResourceAttr(addr, "rate_limiting.login_protection.enabled", "true"),
+						tfresource.TestCheckResourceAttr(addr, "rate_limiting.login_protection.form_rpm", "30"),
+						tfresource.TestCheckResourceAttr(addr, "rate_limiting.login_protection.authorization_rpm", "200"),
+						tfresource.TestCheckResourceAttr(addr, "rate_limiting.login_protection.excluded_realms.#", "1"),
+					),
+				},
+				{Config: config(srv.URL, block, 600), ConfigPlanChecks: noChange},
+				{
+					// An unrelated change leaves the limits known in the plan.
+					Config: config(srv.URL, block, 700),
+					ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectKnownValue(addr, lp.AtMapKey("form_rpm"), knownvalue.Int64Exact(30)),
+						plancheck.ExpectKnownValue(addr, lp.AtMapKey("authorization_rpm"), knownvalue.Int64Exact(200)),
+					}},
+				},
+				{Config: config(srv.URL, block, 700), ConfigPlanChecks: noChange},
+			},
+		})
+	})
 }
