@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
 )
@@ -113,6 +117,69 @@ func plannedSwitch(t *testing.T, state types.Bool) types.Bool {
 	return resp.PlanValue
 }
 
+func TestClusterSecurityResourceIPAccessPlan(t *testing.T) {
+	api := &securityAPI{stored: map[string]any{"ip_access_control": map[string]any{"enabled": false, "path_rules": []any{}}}}
+	srv := api.server(t)
+	defer srv.Close()
+
+	const addr = "skycloak_cluster_security.test"
+	config := func(rules string) string {
+		return fmt.Sprintf(`
+provider "skycloak" {
+  endpoint = %q
+  api_key = "test"
+}
+
+resource "skycloak_cluster_security" "test" {
+  cluster_id = %q
+  %s
+}
+`, srv.URL, securityClusterID, rules)
+	}
+	withoutRules := config("")
+	withRules := config("ip_access_control = terraform_data.rules.output") + `
+resource "terraform_data" "rules" {
+  input = [{ path = "/admin", allowed_ips = ["192.0.2.10"] }]
+}
+`
+	noChange := tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []tfresource.TestStep{
+			{Config: withoutRules, Check: tfresource.TestCheckResourceAttr(addr, "ip_access_control_enabled", "false")},
+			{Config: withoutRules, ConfigPlanChecks: noChange},
+			{
+				Config: withRules,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectUnknownValue(addr, tfjsonpath.New("ip_access_control_enabled")),
+				}},
+				Check: tfresource.TestCheckResourceAttr(addr, "ip_access_control_enabled", "true"),
+			},
+			{Config: withRules, ConfigPlanChecks: noChange},
+		},
+	})
+}
+
+func TestClusterSecurityResourceCreatePreservesStoredSwitch(t *testing.T) {
+	ctx := context.Background()
+	api := &securityAPI{stored: map[string]any{"ip_access_control": map[string]any{"enabled": true, "path_rules": []any{}}}}
+	srv := api.server(t)
+	defer srv.Close()
+	r := &clusterSecurityResource{client: skycloak.New(srv.URL, "", "")}
+	plan := clusterSecurityModel{
+		ID: types.StringUnknown(), ClusterID: types.StringValue(securityClusterID), IPAccessControlEnabled: types.BoolUnknown(),
+	}
+	create := resource.CreateResponse{State: securityResourceState(t, clusterSecurityModel{})}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan(securityResourceState(t, plan))}, &create)
+	if create.Diagnostics.HasError() {
+		t.Fatal(create.Diagnostics)
+	}
+	got := securityResourceModel(t, create.State)
+	if api.sentEnabled(t) != true || !got.IPAccessControlEnabled.Equal(types.BoolValue(true)) {
+		t.Fatalf("expected stored switch on, write: %v, state: %v", api.lastPUT, got.IPAccessControlEnabled)
+	}
+}
+
 func TestClusterSecurityResourceIPAccessSwitchLifecycle(t *testing.T) {
 	ctx := context.Background()
 	api := &securityAPI{stored: map[string]any{"ip_access_control": map[string]any{
@@ -200,7 +267,7 @@ func TestClusterSecurityResourceIPAccessSwitchLifecycle(t *testing.T) {
 	if ip["enabled"] != false {
 		t.Fatalf("destroy must turn the switch off: %v", ip)
 	}
-	if deny, _ := ip["deny_ips_or_cidrs"].([]any); len(deny) != 1 {
+	if deny, _ := ip["deny_ips_or_cidrs"].([]any); len(deny) != 1 || deny[0] != "192.0.2.10" {
 		t.Fatalf("destroy must keep the deny list: %v", ip)
 	}
 }
