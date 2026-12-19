@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
@@ -34,6 +35,8 @@ var (
 
 // wafRuleIDPattern matches one numeric CRS rule ID.
 var wafRuleIDPattern = regexp.MustCompile(`^[0-9]+$`)
+
+const wafPatternDescription = " In pattern mode, each path must start with `/`. Only `*` can be used as a wildcard. Percent escapes and `**` are not allowed."
 
 type clusterSecurityResource struct {
 	client *skycloak.Client
@@ -278,7 +281,7 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 							"webshell_detection":    schema.BoolAttribute{Required: true},
 						},
 					},
-					"exclusion_paths":           schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "URL paths exempt from inspection."},
+					"exclusion_paths":           schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "URL paths exempt from inspection." + wafPatternDescription},
 					"exclusion_path_match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
 					"rule_exclusions": schema.ListNestedAttribute{
 						Optional:            true,
@@ -286,7 +289,7 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 						NestedObject: schema.NestedAttributeObject{
 							Attributes: map[string]schema.Attribute{
 								"rule_ids":   schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "OWASP CRS rule IDs to disable."},
-								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths."},
+								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths." + wafPatternDescription},
 								"match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
 							},
 						},
@@ -298,8 +301,8 @@ func (r *clusterSecurityResource) Schema(_ context.Context, _ resource.SchemaReq
 							Attributes: map[string]schema.Attribute{
 								"rule_ids":   schema.ListAttribute{Required: true, ElementType: types.StringType, MarkdownDescription: "Single OWASP CRS rule IDs (digits only, no ranges) to remove from the target.", Validators: []validator.List{listvalidator.SizeAtLeast(1), listvalidator.ValueStringsAre(stringvalidator.RegexMatches(wafRuleIDPattern, "must be a single rule ID made of digits"))}},
 								"target":     schema.StringAttribute{Required: true, MarkdownDescription: "The part of the request: `ARGS`, `ARGS_GET`, `ARGS_POST`, `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` or `REQUEST_HEADERS`.", Validators: []validator.String{stringvalidator.OneOf("ARGS", "ARGS_GET", "ARGS_POST", "REQUEST_COOKIES", "REQUEST_COOKIES_NAMES", "REQUEST_HEADERS")}},
-								"name":       schema.StringAttribute{Required: true, MarkdownDescription: "Literal name of the parameter, cookie or header. It is not a pattern.", Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
-								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths. It applies to every path when omitted."},
+								"name":       schema.StringAttribute{Required: true, MarkdownDescription: "Literal name of the parameter, cookie or header (1 to 500 characters).", Validators: []validator.String{stringvalidator.LengthBetween(1, 500)}},
+								"paths":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Restrict the exclusion to these paths. It applies to every path when omitted." + wafPatternDescription},
 								"match_type": schema.StringAttribute{MarkdownDescription: "How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.", Optional: true, Computed: true, Default: stringdefault.StaticString("prefix"), Validators: []validator.String{stringvalidator.OneOf("prefix", "pattern")}},
 							},
 						},
@@ -438,10 +441,58 @@ func (r *clusterSecurityResource) ImportState(ctx context.Context, req resource.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID+"/security")...)
 }
 
-// ValidateConfig refuses path rules with IP access control turned off: the API
-// switches it on whenever path rules exist, so the apply would otherwise end in
-// a value the plan did not show.
+var wafPatternPath = regexp.MustCompile(`^/[A-Za-z0-9/_.~:@!$&'()+,;=*-]*$`)
+
+func validateWAFPaths(paths types.List, matchType types.String, p path.Path, diags *diag.Diagnostics) {
+	if matchType.ValueString() != "pattern" {
+		return
+	}
+	for i, elem := range paths.Elements() {
+		if elem.IsUnknown() {
+			continue
+		}
+		pattern := elem.(types.String).ValueString()
+		var detail string
+		switch {
+		case strings.TrimSpace(pattern) == "":
+			detail = "A path pattern cannot be empty."
+		case !strings.HasPrefix(pattern, "/"):
+			detail = "A path pattern must start with /."
+		case !wafPatternPath.MatchString(pattern):
+			detail = "Use only URL path characters and * as the wildcard. Percent escapes are not allowed."
+		case strings.Contains(pattern, "**"):
+			detail = "Use * to match one path segment. ** is not supported."
+		default:
+			continue
+		}
+		diags.AddAttributeError(p.AtListIndex(i), "Invalid WAF path pattern", detail)
+	}
+}
+
+func validateWAFExclusions(waf types.Object, diags *diag.Diagnostics) {
+	if waf.IsNull() || waf.IsUnknown() {
+		return
+	}
+	attrs := waf.Attributes()
+	root := path.Root("waf")
+	validateWAFPaths(attrs["exclusion_paths"].(types.List), attrs["exclusion_path_match_type"].(types.String), root.AtName("exclusion_paths"), diags)
+	for _, name := range []string{"rule_exclusions", "target_exclusions"} {
+		for i, entry := range attrs[name].(types.List).Elements() {
+			if entry.IsUnknown() || entry.IsNull() {
+				continue
+			}
+			fields := entry.(types.Object).Attributes()
+			validateWAFPaths(fields["paths"].(types.List), fields["match_type"].(types.String), root.AtName(name).AtListIndex(i).AtName("paths"), diags)
+		}
+	}
+}
+
 func (r *clusterSecurityResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var waf types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("waf"), &waf)...)
+	validateWAFExclusions(waf, &resp.Diagnostics)
+
+	// The API switches IP access control on whenever path rules exist.
 	var enabled types.Bool
 	var rules types.List
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &enabled)...)

@@ -231,7 +231,7 @@ Optional:
 
 - `categories` (Attributes) Active rule categories (required when `preset` is `custom`). (see [below for nested schema](#nestedatt--waf--categories))
 - `exclusion_path_match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
-- `exclusion_paths` (List of String) URL paths exempt from inspection.
+- `exclusion_paths` (List of String) URL paths exempt from inspection. In pattern mode, each path must start with `/`. Only `*` can be used as a wildcard. Percent escapes and `**` are not allowed.
 - `rule_exclusions` (Attributes List) CRS rules to disable. (see [below for nested schema](#nestedatt--waf--rule_exclusions))
 - `target_exclusions` (Attributes List) Remove CRS rules from one named parameter, cookie or header only, optionally on given paths. The list is managed in full: removing it clears the stored exclusions. (see [below for nested schema](#nestedatt--waf--target_exclusions))
 
@@ -264,7 +264,7 @@ Required:
 Optional:
 
 - `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
-- `paths` (List of String) Restrict the exclusion to these paths.
+- `paths` (List of String) Restrict the exclusion to these paths. In pattern mode, each path must start with `/`. Only `*` can be used as a wildcard. Percent escapes and `**` are not allowed.
 
 
 <a id="nestedatt--waf--target_exclusions"></a>
@@ -272,11 +272,11 @@ Optional:
 
 Required:
 
-- `name` (String) Literal name of the parameter, cookie or header. It is not a pattern.
+- `name` (String) Literal name of the parameter, cookie or header (1 to 500 characters).
 - `rule_ids` (List of String) Single OWASP CRS rule IDs (digits only, no ranges) to remove from the target.
 - `target` (String) The part of the request: `ARGS`, `ARGS_GET`, `ARGS_POST`, `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` or `REQUEST_HEADERS`.
 
 Optional:
 
 - `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
-- `paths` (List of String) Restrict the exclusion to these paths. It applies to every path when omitted.
+- `paths` (List of String) Restrict the exclusion to these paths. It applies to every path when omitted. In pattern mode, each path must start with `/`. Only `*` can be used as a wildcard. Percent escapes and `**` are not allowed.
