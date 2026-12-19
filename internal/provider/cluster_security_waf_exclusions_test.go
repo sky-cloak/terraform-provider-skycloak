@@ -74,7 +74,12 @@ resource "skycloak_cluster_security" "test" {
 			},
 			{
 				Config: config(""),
-				Check:  testresource.TestCheckNoResourceAttr(res, "waf.target_exclusions.#"),
+				Check: testresource.ComposeAggregateTestCheckFunc(
+					testresource.TestCheckNoResourceAttr(res, "waf.exclusion_paths.#"),
+					testresource.TestCheckNoResourceAttr(res, "waf.rule_exclusions.#"),
+					testresource.TestCheckNoResourceAttr(res, "waf.target_exclusions.#"),
+					testresource.TestCheckResourceAttr(res, "waf.exclusion_path_match_type", "prefix"),
+				),
 			},
 		},
 	})
