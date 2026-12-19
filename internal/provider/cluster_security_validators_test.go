@@ -140,32 +140,36 @@ func TestIPAccessEnabledFalseWithPathRulesFailsAtPlan(t *testing.T) {
 func TestModifyPlanTurnsOnWithPathRules(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name    string
-		config  tftypes.Value
-		rules   int
-		want    tftypes.Value
-		changed bool
+		name   string
+		config tftypes.Value
+		rules  int
+		want   types.Bool
 	}{
-		{"unset with rules", tftypes.NewValue(tftypes.Bool, nil), 1, tftypes.NewValue(tftypes.Bool, true), true},
-		{"unset without rules", tftypes.NewValue(tftypes.Bool, nil), 0, tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue), false},
-		{"set false", tftypes.NewValue(tftypes.Bool, false), 0, tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue), false},
+		{"unset with rules", tftypes.NewValue(tftypes.Bool, nil), 1, types.BoolValue(true)},
+		{"unset without rules", tftypes.NewValue(tftypes.Bool, nil), 0, types.BoolUnknown()},
+		{"set false", tftypes.NewValue(tftypes.Bool, false), 0, types.BoolValue(false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rules := ruleList(t, tc.rules)
 			sr, cfg := securityConfig(t, tc.config, rules)
 			plan := tfsdk.Plan{Schema: sr.Schema, Raw: cfg.Raw.Copy()}
-			if err := plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolUnknown()); err != nil {
-				t.Fatal(err)
+			switchPath := path.Root("ip_access_control_enabled")
+			if tc.config.IsNull() {
+				if diags := plan.SetAttribute(ctx, switchPath, types.BoolUnknown()); diags.HasError() {
+					t.Fatal(diags)
+				}
 			}
 			resp := resource.ModifyPlanResponse{Plan: plan}
 			(&clusterSecurityResource{}).ModifyPlan(ctx, resource.ModifyPlanRequest{Config: cfg, Plan: plan}, &resp)
-			var got types.Bool
-			resp.Plan.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &got)
-			if tc.changed && (got.IsUnknown() || !got.ValueBool()) {
-				t.Fatalf("got %v", got)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
 			}
-			if !tc.changed && !got.IsUnknown() {
-				t.Fatalf("got %v", got)
+			var got types.Bool
+			if diags := resp.Plan.GetAttribute(ctx, switchPath, &got); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !got.Equal(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
 	}

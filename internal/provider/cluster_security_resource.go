@@ -418,8 +418,9 @@ func (r *clusterSecurityResource) Update(ctx context.Context, req resource.Updat
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete turns IP access control off and leaves the other stored settings in
-// place, including the stored deny list and CAPTCHA.
+// Delete turns off IP access control and removes the path rules. The write
+// omits rate limiting, WAF, geo-blocking and bot management, and keeps the
+// stored deny list and CAPTCHA.
 func (r *clusterSecurityResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state clusterSecurityModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
