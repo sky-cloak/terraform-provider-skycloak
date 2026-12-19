@@ -458,7 +458,6 @@ resource "skycloak_cluster_security" "test" {
 					ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectEmptyPlan(),
 					}},
-					PlanOnly: true,
 				},
 			},
 		})
