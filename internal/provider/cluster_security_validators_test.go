@@ -291,6 +291,8 @@ func TestWAFExclusionPathsAtPlan(t *testing.T) {
 		{"character class", pattern, types.StringValue("/app/[ab]"), "wildcard"},
 		{"double star", pattern, types.StringValue("/app/**"), "**"},
 		{"escape", pattern, types.StringValue("/app/%20"), "Percent escapes"},
+		{"space", pattern, types.StringValue("/app/my file"), "URL path characters"},
+		{"non-ASCII", pattern, types.StringValue("/app/café"), "URL path characters"},
 		{"valid", pattern, types.StringValue("/app/*/item-*.json"), ""},
 		{"prefix", types.StringValue("prefix"), types.StringValue("/app/%20"), ""},
 		{"default", types.StringNull(), types.StringValue("/app/%20"), ""},
