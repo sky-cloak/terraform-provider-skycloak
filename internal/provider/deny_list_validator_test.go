@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -32,8 +33,8 @@ func TestValidateDenyListEntry(t *testing.T) {
 		{"192.0.2.10%eth0", "not a valid"},
 		{"0.0.0.0/0", "every address"},
 		{"::/0", "every address"},
-		{"192.0.0.0/7", "wider than /8"},
-		{"2001::/31", "wider than /32"},
+		{"192.0.2.0/7", "wider than /8"},
+		{"2001:db8::/31", "wider than /32"},
 		{"::ffff:192.0.2.1", "IPv4-mapped"},
 		{"::ffff:192.0.2.0/120", "IPv4-mapped"},
 	} {
@@ -93,7 +94,7 @@ func TestDenyListValidator(t *testing.T) {
 
 	full := make([]string, denyListMaxEntries)
 	for i := range full {
-		full[i] = fmt.Sprintf("198.51.%d.%d", i/250, i%250+1)
+		full[i] = fmt.Sprintf("2001:db8::%x", i+1)
 	}
 	if r := runDenyListValidator(t, denySet(full...)); r.Diagnostics.HasError() {
 		t.Fatalf("1000 entries: %v", r.Diagnostics)
@@ -101,6 +102,37 @@ func TestDenyListValidator(t *testing.T) {
 	r = runDenyListValidator(t, denySet(append(full, "192.0.2.1")...))
 	if !r.Diagnostics.HasError() || !strings.Contains(r.Diagnostics[0].Detail(), "at most 1000") {
 		t.Fatalf("1001 entries: %v", r.Diagnostics)
+	}
+}
+
+func TestDenyListState(t *testing.T) {
+	planned := denySet("203.0.113.0/8", "2001:DB8::1")
+	returned := []string{"2001:db8::1", "203.0.0.0/8"}
+	for _, tc := range []struct {
+		name    string
+		prior   types.Set
+		entries []string
+		want    types.Set
+	}{
+		{"equivalent", planned, returned, planned},
+		{"import", types.SetNull(types.StringType), returned, denySet(returned...)},
+		{"changed", planned, []string{"203.0.113.0/24", "2001:db8::1", "2001:db8::2"},
+			denySet("203.0.113.0/24", "2001:DB8::1", "2001:db8::2")},
+		{"exact match first", planned, []string{"2001:db8::1", "2001:DB8::1"},
+			denySet("2001:db8::1", "2001:DB8::1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := clusterSecurityModel{DenyIPsOrCIDRs: tc.prior}
+			sec := &skycloak.ClusterSecurity{IPAccessControl: &skycloak.IPAccessControl{DenyIPsOrCIDRs: tc.entries}}
+			var diags diag.Diagnostics
+			applySecurityToModel(context.Background(), sec, &m, &diags)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !m.DenyIPsOrCIDRs.Equal(tc.want) {
+				t.Fatalf("deny list = %v, want %v", m.DenyIPsOrCIDRs, tc.want)
+			}
+		})
 	}
 }
 

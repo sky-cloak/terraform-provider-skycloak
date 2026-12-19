@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"net/netip"
+	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -113,6 +115,51 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 	return sec
 }
 
+func denyPrefix(entry string) netip.Prefix {
+	addr, bits, isCIDR, err := parseIPOrCIDR(entry)
+	if err != nil {
+		return netip.Prefix{}
+	}
+	if !isCIDR {
+		bits = addr.BitLen()
+	}
+	return netip.PrefixFrom(addr, bits).Masked()
+}
+
+// Terraform compares set elements as strings. Reserve exact matches first,
+// then use each remaining planned spelling at most once.
+func denyListSpellings(entries []string, prior types.Set) []string {
+	if prior.IsNull() || prior.IsUnknown() {
+		return entries
+	}
+	returned := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		returned[entry] = true
+	}
+	exact := make(map[string]bool)
+	byPrefix := make(map[netip.Prefix][]string)
+	for _, elem := range prior.Elements() {
+		entry := elem.(types.String).ValueString()
+		if returned[entry] {
+			exact[entry] = true
+		} else if prefix := denyPrefix(entry); prefix.IsValid() {
+			byPrefix[prefix] = append(byPrefix[prefix], entry)
+		}
+	}
+	result := slices.Clone(entries)
+	for i, entry := range result {
+		if exact[entry] {
+			continue
+		}
+		prefix := denyPrefix(entry)
+		if matches := byPrefix[prefix]; len(matches) > 0 {
+			result[i] = matches[0]
+			byPrefix[prefix] = matches[1:]
+		}
+	}
+	return result
+}
+
 // applySecurityToModel copies the facade state back into the Terraform model.
 func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m *clusterSecurityModel, diags *diag.Diagnostics) {
 	m.ID = types.StringValue(m.ClusterID.ValueString() + "/security")
@@ -125,7 +172,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 	}
 	switch {
 	case len(deny) > 0:
-		v, d := types.SetValueFrom(ctx, types.StringType, deny)
+		v, d := types.SetValueFrom(ctx, types.StringType, denyListSpellings(deny, m.DenyIPsOrCIDRs))
 		diags.Append(d...)
 		m.DenyIPsOrCIDRs = v
 	case !m.DenyIPsOrCIDRs.IsNull() && !m.DenyIPsOrCIDRs.IsUnknown() && len(m.DenyIPsOrCIDRs.Elements()) == 0:
