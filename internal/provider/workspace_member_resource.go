@@ -98,8 +98,8 @@ func (r *workspaceMemberResource) Schema(_ context.Context, _ resource.SchemaReq
 				Validators: []validator.String{stringvalidator.RegexMatches(uuidPattern,
 					"must be a project ID (UUID in lower case)")},
 				MarkdownDescription: "Limits the member to this one project of the workspace. Left out, the member is not limited. " +
-					"An owner cannot be limited, and the API has no call to lift a limit once it is set: " +
-					"if a limit was added outside Terraform to a member declared without `project_id`, the plan fails and the limit must be removed in the console.",
+					"An owner cannot be limited. The API cannot lift a project limit. " +
+					"If a limit was added outside Terraform, remove it in the console before planning without `project_id` for the same member.",
 			},
 			"name": schema.StringAttribute{
 				Computed:            true,
@@ -128,8 +128,7 @@ func (r *workspaceMemberResource) ValidateConfig(ctx context.Context, req resour
 	}
 }
 
-// ModifyPlan fails a plan that would have to lift a project limit, which the
-// API cannot do, instead of failing in the middle of the apply.
+// ModifyPlan preserves email spelling and checks project limits for the same member.
 func (r *workspaceMemberResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -139,6 +138,18 @@ func (r *workspaceMemberResource) ModifyPlan(ctx context.Context, req resource.M
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	if !plan.WorkspaceID.Equal(state.WorkspaceID) || !strings.EqualFold(plan.Email.ValueString(), state.Email.ValueString()) {
+		return
+	}
+	if !plan.Email.Equal(state.Email) {
+		// A case-only change also marks computed attributes unknown. Keep
+		// the full state when no role or project change remains.
+		if plan.Role.Equal(state.Role) && plan.ProjectID.Equal(state.ProjectID) {
+			resp.Plan.Raw = req.State.Raw
+			return
+		}
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("email"), state.Email)...)
 	}
 	if plan.ProjectID.IsNull() && state.ProjectID.ValueString() != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("project_id"), "Unable to lift the project limit",
@@ -276,7 +287,19 @@ func (r *workspaceMemberResource) Delete(ctx context.Context, req resource.Delet
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	err := r.client.RemoveWorkspaceMember(ctx, state.WorkspaceID.ValueString(), state.ID.ValueString())
+	ws := state.WorkspaceID.ValueString()
+	// A member who left and rejoined may have a new ID.
+	member, err := r.client.FindWorkspaceMember(ctx, ws, state.Email.ValueString())
+	if err != nil {
+		if !skycloak.IsNotFound(err) {
+			resp.Diagnostics.AddError("Unable to read workspace members", memberErrorDetail(err))
+		}
+		return
+	}
+	if member == nil {
+		return
+	}
+	err = r.client.RemoveWorkspaceMember(ctx, ws, member.ID)
 	if err != nil && !skycloak.IsNotFound(err) {
 		resp.Diagnostics.AddError("Unable to remove workspace member", memberErrorDetail(err))
 	}
@@ -287,6 +310,10 @@ func (r *workspaceMemberResource) ImportState(ctx context.Context, req resource.
 	ws, email, ok := strings.Cut(req.ID, "/")
 	if !ok || ws == "" || email == "" {
 		resp.Diagnostics.AddError("Invalid import ID", "expected the workspace ID and the member's email, joined by a slash: <workspace_id>/<email>")
+		return
+	}
+	if !uuidPattern.MatchString(ws) {
+		resp.Diagnostics.AddError("Invalid import ID", "The workspace ID must be a UUID in lower case.")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("workspace_id"), ws)...)
@@ -304,7 +331,7 @@ func memberErrorDetail(err error) string {
 		return err.Error() + ". The Platform API key needs the members:read and members:write scopes, " +
 			"members:manage_owners to make, change or remove an owner, and must not be limited to one project."
 	case http.StatusConflict:
-		return err.Error() + ". The last owner of a workspace cannot be demoted or removed: make another member an owner first."
+		return err.Error() + ". A likely cause is an attempt to demote or remove the last owner of the workspace. If so, make another member an owner first."
 	}
 	return err.Error()
 }
