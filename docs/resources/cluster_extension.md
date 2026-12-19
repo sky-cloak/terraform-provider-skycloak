@@ -3,17 +3,17 @@
 page_title: "skycloak_cluster_extension Resource - skycloak"
 subcategory: ""
 description: |-
-  Installs a marketplace extension on a cluster. Installation is asynchronous; the status reflects provisioning progress. Changing extension_id or parameters reinstalls the extension.
+  Installs a platform or custom extension on a cluster. Installation is asynchronous; the status reflects provisioning progress, and wait_for makes the apply wait for it. Changing extension_id or parameters reinstalls the extension: it is uninstalled and installed again, so use wait_for = "active" to start the reinstall only after the removal finishes. With none, the reinstall can be refused while the old install is still removing. Changing version upgrades it in place. A create that fails, or installs a version other than version, leaves the extension in state marked as tainted, so the next apply uninstalls and reinstalls it. A failed upgrade does not taint it: the previous version stays in state, with the status the API reported, and the next plan retries the upgrade.
 ---
 
 # skycloak_cluster_extension (Resource)
 
-Installs a marketplace extension on a cluster. Installation is asynchronous; the `status` reflects provisioning progress. Changing `extension_id` or `parameters` reinstalls the extension.
+Installs a platform or custom extension on a cluster. Installation is asynchronous; the `status` reflects provisioning progress, and `wait_for` makes the apply wait for it. Changing `extension_id` or `parameters` reinstalls the extension: it is uninstalled and installed again, so use `wait_for = "active"` to start the reinstall only after the removal finishes. With `none`, the reinstall can be refused while the old install is still `removing`. Changing `version` upgrades it in place. A create that fails, or installs a version other than `version`, leaves the extension in state marked as tainted, so the next apply uninstalls and reinstalls it. A failed upgrade does not taint it: the previous `version` stays in state, with the status the API reported, and the next plan retries the upgrade.
 
 ## Example Usage
 
 ```terraform
-# Look up a marketplace extension by name.
+# Look up an extension by name.
 data "skycloak_extensions" "all" {}
 
 locals {
@@ -23,6 +23,14 @@ locals {
 resource "skycloak_cluster_extension" "magic_link" {
   cluster_id   = skycloak_cluster.production.id
   extension_id = local.magic_link_id
+
+  # Wait until the extension is active, and on destroy until it is removed.
+  wait_for = "active"
+
+  # Optional. Changing version upgrades the installed extension in place. The
+  # Skycloak API only upgrades to the extension's latest available version, so
+  # any other value is refused at plan time. Leave it out to never upgrade.
+  # version = "1.2.0"
 
   parameters = {
     sender_email = "no-reply@example.com"
@@ -41,14 +49,16 @@ resource "skycloak_cluster_extension" "magic_link" {
 ### Optional
 
 - `parameters` (Map of String, Sensitive) Parameter values keyed by parameter `key`. Write-only (sensitive values are never read back). Changing this reinstalls the extension.
+- `version` (String) The version the extension should run. Changing it upgrades the installed extension in place; removing it never changes the installed version. The Skycloak API installs and upgrades an extension only to its latest available version (`available_version`), so any other version is refused at plan time. An upgrade is refused at apply when the extension is not `active`, is pinned by Skycloak support, or when `version` is no longer the latest available version because a newer one was published after the plan, and the previous `version` stays in state. An upgrade that a previous apply started and gave up waiting for is waited for, not started again. A custom extension's `available_version` becomes the version you publish last. For platform extensions, `installed_version` and `available_version` can be `unknown`, so `version` is meant for custom extensions. Changed `parameters` reinstall the extension, and the reinstall is refused at plan time when `version` is not the latest available version. When `parameters` are not known until apply, the version is checked only after the install. A changed `cluster_id` or `extension_id` is a different install, so it is checked only after the install, as on create. On create with `wait_for = "active"`, the apply fails if the installed version is not this one. With `wait_for = "none"` the installed version is not known yet, so the apply fails only if the API reports a different `available_version`. A create that fails this check leaves the extension in state marked as tainted, so the next apply reinstalls it. It is not read back from the API, so it is empty after an import.
+- `wait_for` (String) What the apply waits for. With `none` (the default), the apply ends as soon as Skycloak accepts the install, upgrade or removal, so `status` can still be `installing`. With `active`, the apply waits until the extension is `active`, and after an upgrade until it runs the new `version`. On destroy, it waits until the extension is removed. The wait ends with an error when the status is `failed`, when an upgrade ends on a version other than the previous or the requested one, or after 30 minutes. Reads that fail on the network or with a 429 or a 5xx are retried until then. If a create fails, the extension stays in state marked as tainted, and the next apply reinstalls it. If an upgrade fails, the previous `version` stays in state, and the next plan tries the upgrade again. Changing only `wait_for` does not change anything on the cluster.
 
 ### Read-Only
 
-- `available_version` (String) Latest available version.
+- `available_version` (String) Latest available version, the one an upgrade installs.
 - `extension_name` (String) Extension display name.
 - `id` (String) Composite ID `cluster_id/extension_id`.
 - `installed_at` (String) Install timestamp (RFC 3339).
 - `installed_version` (String) Version currently running on the cluster.
-- `source` (String) Extension source (`marketplace`, `custom`).
-- `status` (String) Installation status.
-- `upgrade_available` (Boolean) Whether a newer version is available.
+- `source` (String) Extension source (`platform`, `custom`).
+- `status` (String) Installation status (`installing`, `active`, `failed`, `removing`).
+- `upgrade_available` (Boolean) Whether an upgrade would install a different version. Always `false` unless the status is `active`.
