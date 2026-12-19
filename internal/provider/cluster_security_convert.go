@@ -196,7 +196,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, endpointLimitModel{Path: types.StringValue(e.Path), RPM: types.Int64Value(e.RPM), Scope: types.StringValue(e.Scope)})
 		}
-		out.TrustedIPsOrCIDRs = trustedIPsToModel(ctx, rl.TrustedIPsOrCIDRs, prior, diags)
+		out.TrustedIPsOrCIDRs = trustedIPsToModel(ctx, rl.TrustedIPsOrCIDRs, diags)
 		out.LoginProtection = loginProtectionToModel(ctx, rl.LoginProtection, prior, diags)
 		m.RateLimiting = out
 	} else {
@@ -287,19 +287,14 @@ func perIPRPMToModel(v *int64, prior *rateLimitingModel) types.Int64 {
 	return types.Int64Null()
 }
 
-// trustedIPsToModel maps the trusted list read from the API. An empty list
-// stays an empty set when the configuration declares one, and is null
-// otherwise.
-func trustedIPsToModel(ctx context.Context, trusted []string, prior *rateLimitingModel, diags *diag.Diagnostics) types.Set {
-	if len(trusted) > 0 {
-		v, d := types.SetValueFrom(ctx, types.StringType, trusted)
-		diags.Append(d...)
-		return v
+// Read an empty list as an empty set even on import, when there is no prior state.
+func trustedIPsToModel(ctx context.Context, trusted []string, diags *diag.Diagnostics) types.Set {
+	if len(trusted) == 0 {
+		return types.SetValueMust(types.StringType, nil)
 	}
-	if prior != nil && !prior.TrustedIPsOrCIDRs.IsNull() && !prior.TrustedIPsOrCIDRs.IsUnknown() && len(prior.TrustedIPsOrCIDRs.Elements()) == 0 {
-		return types.SetValueMust(types.StringType, []attr.Value{})
-	}
-	return types.SetNull(types.StringType)
+	v, d := types.SetValueFrom(ctx, types.StringType, trusted)
+	diags.Append(d...)
+	return v
 }
 
 // loginProtectionToModel maps the Login protection block read from the API.

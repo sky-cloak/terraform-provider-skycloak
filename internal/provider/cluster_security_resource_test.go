@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -37,6 +38,16 @@ func (a *securityAPI) server(t *testing.T) *httptest.Server {
 				t.Errorf("body: %v", err)
 			}
 			a.lastPUT = body
+			// An omitted trusted list keeps its stored value.
+			previous, _ := a.stored["rate_limiting"].(map[string]any)
+			rl, _ := body["rate_limiting"].(map[string]any)
+			trusted, stored := previous["trusted_ips_or_cidrs"]
+			if _, sent := rl["trusted_ips_or_cidrs"]; rl != nil && stored && !sent {
+				body = maps.Clone(body)
+				rl = maps.Clone(rl)
+				rl["trusted_ips_or_cidrs"] = trusted
+				body["rate_limiting"] = rl
+			}
 			a.stored = body
 		}
 		w.Header().Set("Content-Type", "application/json")
