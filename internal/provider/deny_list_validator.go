@@ -19,7 +19,7 @@ const (
 // IPv4 or IPv6 address or CIDR, never the whole address space, no IPv4-mapped
 // IPv6 form, an IPv4 CIDR no wider than /8 and an IPv6 CIDR no wider than /32.
 func validateDenyListEntry(entry string) error {
-	addr, bits, isCIDR, err := parseGeoExceptionEntry(entry)
+	addr, bits, isCIDR, err := parseIPOrCIDR(entry)
 	if err != nil {
 		return fmt.Errorf("%q is not a valid IPv4 or IPv6 address or CIDR", entry)
 	}

@@ -20,7 +20,7 @@ const (
 // than /16 and an IPv6 CIDR no wider than /32. It returns the entry as a
 // prefix, a bare address being a single host.
 func parseTrustedIPEntry(entry string) (netip.Prefix, error) {
-	addr, bits, isCIDR, err := parseGeoExceptionEntry(entry)
+	addr, bits, isCIDR, err := parseIPOrCIDR(entry)
 	if err != nil {
 		return netip.Prefix{}, fmt.Errorf("%q is not a valid IPv4 or IPv6 address or CIDR", entry)
 	}
