@@ -195,7 +195,7 @@ func TestUpgradeClusterExtensionRequest(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a 409 marked retryable is replayed and still reads as a conflict", func(t *testing.T) {
+	t.Run("a 409 marked retryable is returned at once", func(t *testing.T) {
 		var posts atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			posts.Add(1)
@@ -204,8 +204,23 @@ func TestUpgradeClusterExtensionRequest(t *testing.T) {
 		}))
 		defer srv.Close()
 		_, err := newTestClient(srv.URL).UpgradeClusterExtension(t.Context(), cuid, extUID)
-		if !IsConflict(err) || posts.Load() < 2 {
-			t.Fatalf("err=%v posts=%d, want a conflict after more than one try", err, posts.Load())
+		if !IsConflict(err) || posts.Load() != 1 {
+			t.Fatalf("err=%v posts=%d, want a conflict after exactly one POST", err, posts.Load())
+		}
+	})
+	t.Run("a 503 is still retried", func(t *testing.T) {
+		var posts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if posts.Add(1) == 1 {
+				w.Header().Set("Retry-After", "0")
+				writeJSON(w, http.StatusServiceUnavailable, `{"title":"Service Unavailable"}`)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, installJSON("installing", "1.0.0", "1.1.0", false))
+		}))
+		defer srv.Close()
+		if _, err := newTestClient(srv.URL).UpgradeClusterExtension(t.Context(), cuid, extUID); err != nil || posts.Load() != 2 {
+			t.Fatalf("err=%v posts=%d, want success on the second POST", err, posts.Load())
 		}
 	})
 }
