@@ -2,14 +2,24 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
@@ -21,6 +31,22 @@ var (
 	_ resource.ResourceWithImportState = (*customExtensionResource)(nil)
 	_ resource.ResourceWithModifyPlan  = (*customExtensionResource)(nil)
 )
+
+// extensionScanTimeout bounds the wait for a malware scan when wait_for is "scan".
+// Tests may shorten it.
+var extensionScanTimeout = 15 * time.Minute
+
+// Values of the wait_for attribute.
+const (
+	extensionWaitNone = "none"
+	extensionWaitScan = "scan"
+)
+
+// extensionVersionAttrTypes is the shape of one available_versions entry.
+var extensionVersionAttrTypes = map[string]attr.Type{
+	"version":    types.StringType,
+	"created_at": types.StringType,
+}
 
 type customExtensionResource struct {
 	client *skycloak.Client
@@ -58,6 +84,10 @@ type customExtensionModel struct {
 	Parameters      []paramModel `tfsdk:"parameters"`
 	Source          types.String `tfsdk:"source"`
 	ScanStatus      types.String `tfsdk:"scan_status"`
+	ScanMessage     types.String `tfsdk:"scan_message"`
+	WaitFor         types.String `tfsdk:"wait_for"`
+	LatestVersion   types.String `tfsdk:"latest_available_version"`
+	Versions        types.List   `tfsdk:"available_versions"`
 	CreatedAt       types.String `tfsdk:"created_at"`
 	UpdatedAt       types.String `tfsdk:"updated_at"`
 }
@@ -111,10 +141,40 @@ func (r *customExtensionResource) Schema(_ context.Context, _ resource.SchemaReq
 					},
 				},
 			},
-			"source":      schema.StringAttribute{Computed: true, MarkdownDescription: "Extension source (always `custom` for this resource)."},
-			"scan_status": schema.StringAttribute{Computed: true, MarkdownDescription: "Malware scan result."},
-			"created_at":  schema.StringAttribute{Computed: true, MarkdownDescription: "Creation timestamp (RFC 3339)."},
-			"updated_at":  schema.StringAttribute{Computed: true, MarkdownDescription: "Last update timestamp (RFC 3339)."},
+			"wait_for": schema.StringAttribute{
+				Optional:            true,
+				Computed:            true,
+				Default:             stringdefault.StaticString(extensionWaitNone),
+				MarkdownDescription: "What to wait for after the JAR is uploaded or a new version is published: `none` (default) returns as soon as the API accepts the upload, `scan` waits until the malware scan is `ready`. A scan that ends `rejected` or `failed` fails the apply with the scan message, and the extension stays in state. The wait gives up after 15 minutes; a read that fails on the network or with a 429 or 5xx is retried within that time. If another publish replaces the JAR before its scan ends, the apply fails, because the scan status from then on belongs to the other JAR; after an update the next plan publishes the configured JAR again. Changing only `wait_for` or the `jar` path (same contents) sends nothing to the API. If the scan fails during create, the extension stays in state but is marked for replacement on the next plan. If it fails during an update, the rejected version stays active and a new JAR or version is needed to try again. Install the extension on a cluster only once the scan is `ready`.",
+				Validators:          []validator.String{stringvalidator.OneOf(extensionWaitNone, extensionWaitScan)},
+			},
+			"source": schema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Extension source (always `custom` for this resource).",
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"scan_status":  schema.StringAttribute{Computed: true, MarkdownDescription: "Malware scan result: `scanning`, `ready`, `rejected` or `failed`."},
+			"scan_message": schema.StringAttribute{Computed: true, MarkdownDescription: "Explanation of a `rejected` or `failed` scan. Null when the scan has not ended in either."},
+			"latest_available_version": schema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "The active version of the extension in the catalog, as the API reports it. Read it to follow what is published, for example when choosing the version to install.",
+			},
+			"available_versions": schema.ListNestedAttribute{
+				Computed:            true,
+				MarkdownDescription: "Versions published for this extension, newest first. The first entry is the active version.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"version":    schema.StringAttribute{Computed: true, MarkdownDescription: "Version."},
+						"created_at": schema.StringAttribute{Computed: true, MarkdownDescription: "When the version was published (RFC 3339). Null for the active version, whose publish time the API does not report."},
+					},
+				},
+			},
+			"created_at": schema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Creation timestamp (RFC 3339).",
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"updated_at": schema.StringAttribute{Computed: true, MarkdownDescription: "Last update timestamp (RFC 3339)."},
 		},
 	}
 }
@@ -146,6 +206,28 @@ func (r *customExtensionResource) ModifyPlan(ctx context.Context, req resource.M
 		return
 	}
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("content_sha256"), hash)...)
+
+	// New bytes at an unchanged path and version leave config and state
+	// identical, so the framework does not mark the API-owned attributes
+	// unknown. Mark them here, or the values Update reads back would contradict
+	// the plan. Unchanged bytes and version are left alone, otherwise every plan
+	// would show a diff. A create has no state and its computed attributes are
+	// already unknown.
+	if req.State.Raw.IsNull() {
+		return
+	}
+	var state customExtensionModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if state.ContentSHA256.ValueString() == hash && state.Version.Equal(plan.Version) {
+		return
+	}
+	for _, name := range []string{"scan_status", "scan_message", "updated_at", "latest_available_version"} {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(name), types.StringUnknown())...)
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("available_versions"), types.ListUnknown(types.ObjectType{AttrTypes: extensionVersionAttrTypes}))...)
 }
 
 // uploadRequest builds the facade request from the plan (excluding the JAR bytes).
@@ -196,8 +278,36 @@ func (r *customExtensionResource) Create(ctx context.Context, req resource.Creat
 		resp.Diagnostics.AddError("Unable to upload extension", err.Error())
 		return
 	}
-	applyExtensionToModel(ext, &plan)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	r.finishWrite(ctx, ext, ext, &plan, nil, &resp.Diagnostics, &resp.State)
+}
+
+// finishWrite stores the extension a write returned. written is what the API
+// returned for a new JAR (nil when none was uploaded); when wait_for is "scan"
+// the scan of that JAR is waited for first. A scan that fails or does not
+// finish still saves what the API holds before the error is reported, so the
+// extension stays tracked and nothing is leaked. When another publish replaced
+// the JAR during an update, prior's version and content hash are kept, so the
+// next plan publishes the configured JAR again instead of reporting no change.
+func (r *customExtensionResource) finishWrite(ctx context.Context, ext, written *skycloak.ExtensionInfo, plan, prior *customExtensionModel, diags *diag.Diagnostics, state *tfsdk.State) {
+	if written != nil && plan.WaitFor.ValueString() == extensionWaitScan {
+		waitCtx, cancel := context.WithTimeout(ctx, extensionScanTimeout)
+		defer cancel()
+		waited, err := r.client.WaitForExtensionScan(waitCtx, written)
+		if waited != nil {
+			ext = waited
+		}
+		if err != nil {
+			diags.Append(applyExtensionToModel(ext, plan)...)
+			if prior != nil && errors.Is(err, skycloak.ErrExtensionSuperseded) {
+				plan.Version, plan.ContentSHA256 = prior.Version, prior.ContentSHA256
+			}
+			diags.Append(state.Set(ctx, plan)...)
+			diags.AddError("Extension scan not ready", err.Error())
+			return
+		}
+	}
+	diags.Append(applyExtensionToModel(ext, plan)...)
+	diags.Append(state.Set(ctx, plan)...)
 }
 
 func (r *customExtensionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -215,7 +325,11 @@ func (r *customExtensionResource) Read(ctx context.Context, req resource.ReadReq
 		resp.Diagnostics.AddError("Unable to read extension", err.Error())
 		return
 	}
-	applyExtensionToModel(ext, &state)
+	// State written before wait_for existed, and an import, hold no value.
+	if state.WaitFor.IsNull() || state.WaitFor.IsUnknown() {
+		state.WaitFor = types.StringValue(extensionWaitNone)
+	}
+	resp.Diagnostics.Append(applyExtensionToModel(ext, &state)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -228,13 +342,26 @@ func (r *customExtensionResource) Update(ctx context.Context, req resource.Updat
 	}
 
 	// A changed JAR or version publishes a new version.
-	if plan.ContentSHA256.ValueString() != state.ContentSHA256.ValueString() || plan.Version.ValueString() != state.Version.ValueString() {
+	published := plan.ContentSHA256.ValueString() != state.ContentSHA256.ValueString() || plan.Version.ValueString() != state.Version.ValueString()
+
+	// wait_for and the JAR path live only in Terraform. When nothing else
+	// changed there is nothing to send: store them and keep what the API
+	// reported last.
+	if !published && reflect.DeepEqual(plan.uploadRequest(), state.uploadRequest()) {
+		state.Jar, state.WaitFor = plan.Jar, plan.WaitFor
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		return
+	}
+
+	var written *skycloak.ExtensionInfo
+	if published {
 		jar, err := readFile(plan.Jar.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to read extension JAR", err.Error())
 			return
 		}
-		if _, err := r.client.PublishExtensionVersion(ctx, plan.ID.ValueString(), plan.Version.ValueString(), filepath.Base(plan.Jar.ValueString()), jar); err != nil {
+		written, err = r.client.PublishExtensionVersion(ctx, plan.ID.ValueString(), plan.Version.ValueString(), filepath.Base(plan.Jar.ValueString()), jar)
+		if err != nil {
 			resp.Diagnostics.AddError("Unable to publish extension version", err.Error())
 			return
 		}
@@ -245,8 +372,7 @@ func (r *customExtensionResource) Update(ctx context.Context, req resource.Updat
 		resp.Diagnostics.AddError("Unable to update extension", err.Error())
 		return
 	}
-	applyExtensionToModel(ext, &plan)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	r.finishWrite(ctx, ext, written, &plan, &state, &resp.Diagnostics, &resp.State)
 }
 
 func (r *customExtensionResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -267,7 +393,16 @@ func (r *customExtensionResource) ImportState(ctx context.Context, req resource.
 // applyExtensionToModel copies returned metadata into the model. The JAR path,
 // content hash, version, keycloak_version, and parameters are managed from
 // config and left untouched.
-func applyExtensionToModel(e *skycloak.ExtensionInfo, m *customExtensionModel) {
+func applyExtensionToModel(e *skycloak.ExtensionInfo, m *customExtensionModel) diag.Diagnostics {
+	versions := make([]attr.Value, 0, len(e.PreviousVersions)+1)
+	versions = append(versions, extensionVersionValue(e.Version, ""))
+	for _, v := range slices.Backward(e.PreviousVersions) {
+		versions = append(versions, extensionVersionValue(v.Version, v.CreatedAt))
+	}
+	list, diags := types.ListValue(types.ObjectType{AttrTypes: extensionVersionAttrTypes}, versions)
+	m.Versions = list
+	m.LatestVersion = types.StringValue(e.Version)
+	m.ScanMessage = optionalString(e.ScanMessage)
 	m.ID = types.StringValue(e.ID)
 	m.Name = types.StringValue(e.Name)
 	m.Description = optionalString(e.Description)
@@ -278,4 +413,12 @@ func applyExtensionToModel(e *skycloak.ExtensionInfo, m *customExtensionModel) {
 	m.ScanStatus = optionalString(e.ScanStatus)
 	m.CreatedAt = types.StringValue(e.CreatedAt)
 	m.UpdatedAt = types.StringValue(e.UpdatedAt)
+	return diags
+}
+
+func extensionVersionValue(version, createdAt string) attr.Value {
+	return types.ObjectValueMust(extensionVersionAttrTypes, map[string]attr.Value{
+		"version":    types.StringValue(version),
+		"created_at": optionalString(createdAt),
+	})
 }

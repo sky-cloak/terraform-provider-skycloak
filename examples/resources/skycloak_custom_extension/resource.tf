@@ -5,7 +5,11 @@ resource "skycloak_custom_extension" "magic_link" {
   version          = "1.0.0" # bump together with the jar to publish a new version
   description      = "Passwordless email login"
 
-  parameter_type = "global"
+  # Wait for the malware scan, so a rejected JAR fails the apply here and not
+  # when the extension is installed on a cluster.
+  wait_for = "scan"
+
+  parameter_type = "env"
   parameters = [
     {
       key      = "sender_email"
