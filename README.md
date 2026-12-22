@@ -152,7 +152,7 @@ specification with [oapi-codegen](https://github.com/oapi-codegen/oapi-codegen);
 run `make generate` after updating `internal/apiclient/openapi.yaml`.
 
 The Platform API client under `internal/platformclient` is generated the same way from
-`internal/platformclient/openapi.yaml`. `tools/gen-version` reads the Skycloak spec only.
+`internal/platformclient/openapi.yaml`. `tools/gen-version` reads the Skycloak spec and the pin file `internal/apiclient/api-version.pin`, and writes the pinned version as the default API version.
 
 ## Keeping in sync with the API
 

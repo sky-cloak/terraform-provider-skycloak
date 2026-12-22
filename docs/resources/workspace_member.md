@@ -45,7 +45,7 @@ resource "skycloak_workspace_member" "contractor" {
 
 ### Optional
 
-- `project_id` (String) Limits the member to this one project of the workspace. Left out, the member is not limited. An owner cannot be limited, and the API has no call to lift a limit once it is set: if a limit was added outside Terraform to a member declared without `project_id`, the plan fails and the limit must be removed in the console.
+- `project_id` (String) Limits the member to this one project of the workspace. Left out, the member is not limited. An owner cannot be limited. The API cannot lift a project limit. If a limit was added outside Terraform, remove it in the console before planning without `project_id` for the same member.
 
 ### Read-Only
 

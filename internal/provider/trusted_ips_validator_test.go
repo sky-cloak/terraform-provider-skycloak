@@ -152,20 +152,63 @@ func TestClusterSecurityTrustedIPsLifecycle(t *testing.T) {
 
 	// An attribute left unset is planned unknown and is not sent, so the
 	// stored list is kept.
-	_, m = apply(types.SetUnknown(types.StringType), up.State)
+	up, m = apply(types.SetUnknown(types.StringType), up.State)
 	if _, ok := sent(); ok {
 		t.Fatalf("unset list must not be sent: %v", api.lastPUT)
 	}
-	_ = m
+	if !m.RateLimiting.TrustedIPsOrCIDRs.Equal(denySet("203.0.113.5")) {
+		t.Fatalf("unset list must keep the stored value, got %v", m.RateLimiting.TrustedIPsOrCIDRs)
+	}
 
 	// An empty set clears the list and stays an empty set.
 	_, m = apply(types.SetValueMust(types.StringType, nil), up.State)
 	if v, ok := sent(); !ok || len(v.([]any)) != 0 {
 		t.Fatalf("empty set must be sent as an empty list: %v", api.lastPUT)
 	}
-	if m.RateLimiting.TrustedIPsOrCIDRs.IsNull() || len(m.RateLimiting.TrustedIPsOrCIDRs.Elements()) != 0 {
+	if !m.RateLimiting.TrustedIPsOrCIDRs.Equal(denySet()) {
 		t.Fatalf("empty set must stay empty, got %v", m.RateLimiting.TrustedIPsOrCIDRs)
 	}
+}
+
+func TestClusterSecurityTrustedIPsEmptyImport(t *testing.T) {
+	api := &securityAPI{stored: map[string]any{
+		"ip_access_control": map[string]any{"enabled": false, "path_rules": []any{}},
+		"rate_limiting":     map[string]any{"enabled": true, "global_rpm": 60000, "trusted_ips_or_cidrs": []any{}},
+	}}
+	srv := api.server(t)
+	defer srv.Close()
+
+	config := func(attribute string) string {
+		return fmt.Sprintf(`
+provider "skycloak" {
+  endpoint = %q
+  api_key  = "unused"
+}
+
+resource "skycloak_cluster_security" "test" {
+  cluster_id = %q
+  rate_limiting = {
+    enabled    = true
+    global_rpm = 60000
+    %s
+  }
+}`, srv.URL, securityClusterID, attribute)
+	}
+	empty := config("trusted_ips_or_cidrs = []")
+	testresource.UnitTest(t, testresource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []testresource.TestStep{
+			{
+				Config:             empty,
+				ResourceName:       "skycloak_cluster_security.test",
+				ImportState:        true,
+				ImportStateId:      securityClusterID,
+				ImportStatePersist: true,
+			},
+			{Config: empty, PlanOnly: true},
+			{Config: config(""), PlanOnly: true},
+		},
+	})
 }
 
 func TestSecurityTrustedIPsConvert(t *testing.T) {
@@ -180,13 +223,11 @@ func TestSecurityTrustedIPsConvert(t *testing.T) {
 		t.Fatalf("an empty set must be sent as an empty list, got %v", got)
 	}
 
-	// Never configured: a stored list that the configuration omits is read into
-	// state as it is stored, and an empty one stays null.
 	m2 := &clusterSecurityModel{ClusterID: types.StringValue("c1")}
 	sec := &skycloak.ClusterSecurity{RateLimiting: &skycloak.RateLimiting{Enabled: true}}
 	applySecurityToModel(ctx, sec, m2, &diags)
-	if !m2.RateLimiting.TrustedIPsOrCIDRs.IsNull() {
-		t.Fatalf("an empty stored list must read as null, got %v", m2.RateLimiting.TrustedIPsOrCIDRs)
+	if !m2.RateLimiting.TrustedIPsOrCIDRs.Equal(denySet()) {
+		t.Fatalf("an empty stored list must read as an empty set, got %v", m2.RateLimiting.TrustedIPsOrCIDRs)
 	}
 	sec.RateLimiting.TrustedIPsOrCIDRs = []string{"192.0.2.1"}
 	applySecurityToModel(ctx, sec, m2, &diags)
@@ -235,6 +276,12 @@ resource "skycloak_cluster_security" "test" {
 			{
 				Config: config(`[]`),
 				Check:  testresource.TestCheckResourceAttr(addr, "rate_limiting.trusted_ips_or_cidrs.#", "0"),
+			},
+			{
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateId:     clusterID,
+				ImportStateVerify: true,
 			},
 		},
 	})

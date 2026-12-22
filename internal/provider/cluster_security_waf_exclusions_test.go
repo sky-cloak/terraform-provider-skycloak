@@ -58,6 +58,12 @@ resource "skycloak_cluster_security" "test" {
 			{ResourceName: res, ImportState: true, ImportStateId: clusterID, ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "cluster_id"},
 			{
 				Config: config(`
+    exclusion_paths           = ["/realms/*/protocol/openid-connect/auth"]
+    exclusion_path_match_type = "pattern"
+    rule_exclusions = [{
+      rule_ids = ["942100"]
+      paths    = ["/realms"]
+    }]
     target_exclusions = [{
       rule_ids   = ["942540"]
       target     = "REQUEST_COOKIES"
@@ -66,7 +72,9 @@ resource "skycloak_cluster_security" "test" {
       paths      = ["/app/*"]
     }]`),
 				Check: testresource.ComposeAggregateTestCheckFunc(
-					testresource.TestCheckResourceAttr(res, "waf.exclusion_path_match_type", "prefix"),
+					testresource.TestCheckResourceAttr(res, "waf.exclusion_paths.#", "1"),
+					testresource.TestCheckResourceAttr(res, "waf.exclusion_path_match_type", "pattern"),
+					testresource.TestCheckResourceAttr(res, "waf.rule_exclusions.#", "1"),
 					testresource.TestCheckResourceAttr(res, "waf.target_exclusions.#", "1"),
 					testresource.TestCheckResourceAttr(res, "waf.target_exclusions.0.target", "REQUEST_COOKIES"),
 					testresource.TestCheckResourceAttr(res, "waf.target_exclusions.0.match_type", "pattern"),
@@ -74,7 +82,12 @@ resource "skycloak_cluster_security" "test" {
 			},
 			{
 				Config: config(""),
-				Check:  testresource.TestCheckNoResourceAttr(res, "waf.target_exclusions.#"),
+				Check: testresource.ComposeAggregateTestCheckFunc(
+					testresource.TestCheckNoResourceAttr(res, "waf.exclusion_paths.#"),
+					testresource.TestCheckNoResourceAttr(res, "waf.rule_exclusions.#"),
+					testresource.TestCheckNoResourceAttr(res, "waf.target_exclusions.#"),
+					testresource.TestCheckResourceAttr(res, "waf.exclusion_path_match_type", "prefix"),
+				),
 			},
 		},
 	})

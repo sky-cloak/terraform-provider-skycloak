@@ -92,7 +92,10 @@ func memberTestSetup(t *testing.T, api *fakeMemberAPI) (*workspaceMemberResource
 
 func memberValue(sch resource.SchemaResponse, m workspaceMemberModel) tftypes.Value {
 	str := func(s types.String) tftypes.Value {
-		if s.IsNull() || s.IsUnknown() {
+		if s.IsUnknown() {
+			return tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
+		}
+		if s.IsNull() {
 			return tftypes.NewValue(tftypes.String, nil)
 		}
 		return tftypes.NewValue(tftypes.String, s.ValueString())
@@ -272,7 +275,7 @@ func TestWorkspaceMemberReadDropsAMemberThatIsGone(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMemberImportThenReadFillsTheState(t *testing.T) {
+func TestWorkspaceMemberImportThenReadHasEmptyPlanForEmailCaseChange(t *testing.T) {
 	api := newFakeMemberAPI()
 	r, sch := memberTestSetup(t, api)
 	empty := tfsdk.State{Schema: sch.Schema, Raw: tftypes.NewValue(sch.Schema.Type().TerraformType(context.Background()), nil)}
@@ -291,6 +294,24 @@ func TestWorkspaceMemberImportThenReadFillsTheState(t *testing.T) {
 	if got.ID.ValueString() != memberTestID || got.WorkspaceID.ValueString() != memberTestWorkspace ||
 		got.Role.ValueString() != "member" || got.Email.ValueString() != "Ada@Example.com" {
 		t.Errorf("state = %+v", got)
+	}
+
+	plan := tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, planModel("ada@example.com", "member", ""))}
+	resp := &resource.ModifyPlanResponse{Plan: plan}
+	r.ModifyPlan(context.Background(), resource.ModifyPlanRequest{State: rresp.State, Plan: plan}, resp)
+	if resp.Diagnostics.HasError() || !resp.Plan.Raw.Equal(rresp.State.Raw) {
+		t.Errorf("expected an empty plan after import, diagnostics: %v, plan: %v", resp.Diagnostics, resp.Plan.Raw)
+	}
+}
+
+func TestWorkspaceMemberImportRefusesInvalidWorkspaceID(t *testing.T) {
+	r, _ := memberTestSetup(t, newFakeMemberAPI())
+	for _, ws := range []string{"invalid", "AAAAAAAA-1111-4111-8111-111111111111"} {
+		resp := &resource.ImportStateResponse{}
+		r.ImportState(context.Background(), resource.ImportStateRequest{ID: ws + "/ada@example.com"}, resp)
+		if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "workspace ID must be a UUID in lower case") {
+			t.Errorf("workspace %q: diagnostics %v", ws, resp.Diagnostics)
+		}
 	}
 }
 
@@ -311,6 +332,29 @@ func TestWorkspaceMemberDeleteRemovesTheMember(t *testing.T) {
 	resp := &resource.DeleteResponse{}
 	r.Delete(context.Background(), resource.DeleteRequest{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, stateModel("member", ""))}}, resp)
 	if resp.Diagnostics.HasError() || len(api.removed) != 1 || api.removed[0] != memberTestID {
+		t.Errorf("diagnostics: %v, removed = %v", resp.Diagnostics, api.removed)
+	}
+}
+
+func TestWorkspaceMemberDeleteUsesCurrentID(t *testing.T) {
+	api := newFakeMemberAPI()
+	r, sch := memberTestSetup(t, api)
+	state := stateModel("member", "")
+	state.ID = types.StringValue("66666666-6666-4666-8666-666666666666")
+	resp := &resource.DeleteResponse{}
+	r.Delete(context.Background(), resource.DeleteRequest{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, state)}}, resp)
+	if resp.Diagnostics.HasError() || len(api.removed) != 1 || api.removed[0] != memberTestID {
+		t.Errorf("diagnostics: %v, removed = %v", resp.Diagnostics, api.removed)
+	}
+}
+
+func TestWorkspaceMemberDeleteIgnoresMissingMember(t *testing.T) {
+	api := newFakeMemberAPI()
+	api.members[memberTestID]["email"] = "nada@example.com"
+	r, sch := memberTestSetup(t, api)
+	resp := &resource.DeleteResponse{}
+	r.Delete(context.Background(), resource.DeleteRequest{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, stateModel("member", ""))}}, resp)
+	if resp.Diagnostics.HasError() || len(api.removed) != 0 {
 		t.Errorf("diagnostics: %v, removed = %v", resp.Diagnostics, api.removed)
 	}
 }
@@ -370,24 +414,33 @@ func TestWorkspaceMemberEmailCaseDoesNotReplace(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMemberImportThenUpdateKeepsConfiguredCase(t *testing.T) {
+func TestWorkspaceMemberImportThenUpdateKeepsImportedCase(t *testing.T) {
 	api := newFakeMemberAPI()
 	r, sch := memberTestSetup(t, api)
 	imported := stateModel("admin", "")
 	imported.Email = types.StringValue("ADA@example.com")
 	plan := stateModel("member", "")
-	ur := &resource.UpdateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, imported)}}
-	r.Update(context.Background(), resource.UpdateRequest{
-		Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, plan)},
+	req := resource.ModifyPlanRequest{
 		State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, imported)},
+		Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, plan)},
+	}
+	resp := &resource.ModifyPlanResponse{Plan: req.Plan}
+	r.ModifyPlan(context.Background(), req, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("diagnostics: %v", resp.Diagnostics)
+	}
+	ur := &resource.UpdateResponse{State: req.State}
+	r.Update(context.Background(), resource.UpdateRequest{
+		Plan:  resp.Plan,
+		State: req.State,
 	}, ur)
 	if ur.Diagnostics.HasError() {
 		t.Fatalf("diagnostics: %v", ur.Diagnostics)
 	}
 	var got workspaceMemberModel
 	ur.State.Get(context.Background(), &got)
-	if got.Email.ValueString() != "ada@example.com" {
-		t.Errorf("email = %q", got.Email.ValueString())
+	if !got.Email.Equal(imported.Email) || got.Role.ValueString() != "member" {
+		t.Errorf("state = %+v", got)
 	}
 }
 
@@ -418,6 +471,28 @@ func TestWorkspaceMemberModifyPlanRefusesToLiftALimit(t *testing.T) {
 	}
 }
 
+func TestWorkspaceMemberModifyPlanAllowsReplacementWithoutLimit(t *testing.T) {
+	r, sch := memberTestSetup(t, newFakeMemberAPI())
+	state := stateModel("member", memberTestProject)
+	for _, attr := range []string{"workspace_id", "email"} {
+		plan := stateModel("member", "")
+		if attr == "workspace_id" {
+			plan.WorkspaceID = types.StringValue("33333333-3333-4333-8333-333333333333")
+		} else {
+			plan.Email = types.StringValue("grace@example.com")
+		}
+		req := resource.ModifyPlanRequest{
+			State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, state)},
+			Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, plan)},
+		}
+		resp := &resource.ModifyPlanResponse{Plan: req.Plan}
+		r.ModifyPlan(context.Background(), req, resp)
+		if resp.Diagnostics.HasError() || !resp.Plan.Raw.Equal(req.Plan.Raw) {
+			t.Errorf("changed %s: diagnostics %v, plan %v", attr, resp.Diagnostics, resp.Plan.Raw)
+		}
+	}
+}
+
 func TestWorkspaceMemberUpdateReadsTheMemberFirst(t *testing.T) {
 	api := newFakeMemberAPI()
 	api.members[memberTestID]["role"] = "admin"
@@ -436,11 +511,12 @@ func TestWorkspaceMemberUpdateReadsTheMemberFirst(t *testing.T) {
 
 func TestWorkspaceMemberChangeExplainsARefusal(t *testing.T) {
 	for status, want := range map[int]string{
-		http.StatusForbidden: "members:write",
-		http.StatusConflict:  "last owner",
+		http.StatusForbidden: "members:manage_owners",
+		http.StatusConflict:  "likely cause is an attempt to demote or remove the last owner",
 	} {
 		// Create adopts the member and changes its role.
 		api := newFakeMemberAPI()
+		api.members[memberTestID]["role"] = "owner"
 		api.refuse = status
 		r, sch := memberTestSetup(t, api)
 		resp, _ := createMember(t, r, sch, planModel("ada@example.com", "admin", ""))
@@ -450,9 +526,10 @@ func TestWorkspaceMemberChangeExplainsARefusal(t *testing.T) {
 
 		// Update changes the role in place.
 		api = newFakeMemberAPI()
+		api.members[memberTestID]["role"] = "owner"
 		api.refuse = status
 		r, sch = memberTestSetup(t, api)
-		state := stateModel("member", "")
+		state := stateModel("owner", "")
 		ur := &resource.UpdateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: memberValue(sch, state)}}
 		r.Update(context.Background(), resource.UpdateRequest{
 			Plan:  tfsdk.Plan{Schema: sch.Schema, Raw: memberValue(sch, stateModel("admin", ""))},

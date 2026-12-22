@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"net/netip"
+	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -113,6 +115,51 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 	return sec
 }
 
+func denyPrefix(entry string) netip.Prefix {
+	addr, bits, isCIDR, err := parseIPOrCIDR(entry)
+	if err != nil {
+		return netip.Prefix{}
+	}
+	if !isCIDR {
+		bits = addr.BitLen()
+	}
+	return netip.PrefixFrom(addr, bits).Masked()
+}
+
+// Terraform compares set elements as strings. Reserve exact matches first,
+// then use each remaining planned spelling at most once.
+func denyListSpellings(entries []string, prior types.Set) []string {
+	if prior.IsNull() || prior.IsUnknown() {
+		return entries
+	}
+	returned := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		returned[entry] = true
+	}
+	exact := make(map[string]bool)
+	byPrefix := make(map[netip.Prefix][]string)
+	for _, elem := range prior.Elements() {
+		entry := elem.(types.String).ValueString()
+		if returned[entry] {
+			exact[entry] = true
+		} else if prefix := denyPrefix(entry); prefix.IsValid() {
+			byPrefix[prefix] = append(byPrefix[prefix], entry)
+		}
+	}
+	result := slices.Clone(entries)
+	for i, entry := range result {
+		if exact[entry] {
+			continue
+		}
+		prefix := denyPrefix(entry)
+		if matches := byPrefix[prefix]; len(matches) > 0 {
+			result[i] = matches[0]
+			byPrefix[prefix] = matches[1:]
+		}
+	}
+	return result
+}
+
 // applySecurityToModel copies the facade state back into the Terraform model.
 func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m *clusterSecurityModel, diags *diag.Diagnostics) {
 	m.ID = types.StringValue(m.ClusterID.ValueString() + "/security")
@@ -125,7 +172,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 	}
 	switch {
 	case len(deny) > 0:
-		v, d := types.SetValueFrom(ctx, types.StringType, deny)
+		v, d := types.SetValueFrom(ctx, types.StringType, denyListSpellings(deny, m.DenyIPsOrCIDRs))
 		diags.Append(d...)
 		m.DenyIPsOrCIDRs = v
 	case !m.DenyIPsOrCIDRs.IsNull() && !m.DenyIPsOrCIDRs.IsUnknown() && len(m.DenyIPsOrCIDRs.Elements()) == 0:
@@ -149,7 +196,7 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, endpointLimitModel{Path: types.StringValue(e.Path), RPM: types.Int64Value(e.RPM), Scope: types.StringValue(e.Scope)})
 		}
-		out.TrustedIPsOrCIDRs = trustedIPsToModel(ctx, rl.TrustedIPsOrCIDRs, prior, diags)
+		out.TrustedIPsOrCIDRs = trustedIPsToModel(ctx, rl.TrustedIPsOrCIDRs, diags)
 		out.LoginProtection = loginProtectionToModel(ctx, rl.LoginProtection, prior, diags)
 		m.RateLimiting = out
 	} else {
@@ -240,29 +287,23 @@ func perIPRPMToModel(v *int64, prior *rateLimitingModel) types.Int64 {
 	return types.Int64Null()
 }
 
-// trustedIPsToModel maps the trusted list read from the API. An empty list
-// stays an empty set when the configuration declares one, and is null
-// otherwise.
-func trustedIPsToModel(ctx context.Context, trusted []string, prior *rateLimitingModel, diags *diag.Diagnostics) types.Set {
-	if len(trusted) > 0 {
-		v, d := types.SetValueFrom(ctx, types.StringType, trusted)
-		diags.Append(d...)
-		return v
+// Read an empty list as an empty set even on import, when there is no prior state.
+func trustedIPsToModel(ctx context.Context, trusted []string, diags *diag.Diagnostics) types.Set {
+	if len(trusted) == 0 {
+		return types.SetValueMust(types.StringType, nil)
 	}
-	if prior != nil && !prior.TrustedIPsOrCIDRs.IsNull() && !prior.TrustedIPsOrCIDRs.IsUnknown() && len(prior.TrustedIPsOrCIDRs.Elements()) == 0 {
-		return types.SetValueMust(types.StringType, []attr.Value{})
-	}
-	return types.SetNull(types.StringType)
+	v, d := types.SetValueFrom(ctx, types.StringType, trusted)
+	diags.Append(d...)
+	return v
 }
 
 // loginProtectionToModel maps the Login protection block read from the API.
-// When state already holds rate limiting, the block is only reflected into
-// state if the configuration manages it, so a stored setting the configuration
-// omits never surfaces as drift. With no prior rate limiting (an import) the
-// stored block is read in full. Limits the
+// The block is only reflected into state when the prior state or the
+// configuration already manages it, so a stored setting the configuration
+// omits never surfaces as drift, including right after an import. Limits the
 // server leaves out stay null.
 func loginProtectionToModel(ctx context.Context, lp *skycloak.LoginProtection, prior *rateLimitingModel, diags *diag.Diagnostics) *loginProtectionModel {
-	if lp == nil || (prior != nil && prior.LoginProtection == nil) {
+	if lp == nil || prior == nil || prior.LoginProtection == nil {
 		return nil
 	}
 	out := &loginProtectionModel{Enabled: types.BoolValue(lp.Enabled), FormRPM: types.Int64Null(), AuthorizationRPM: types.Int64Null()}
@@ -272,10 +313,7 @@ func loginProtectionToModel(ctx context.Context, lp *skycloak.LoginProtection, p
 	if lp.AuthorizationRPM != nil {
 		out.AuthorizationRPM = types.Int64Value(*lp.AuthorizationRPM)
 	}
-	prev := types.SetNull(types.StringType)
-	if prior != nil {
-		prev = prior.LoginProtection.ExcludedRealms
-	}
+	prev := prior.LoginProtection.ExcludedRealms
 	switch {
 	case len(lp.ExcludedRealms) > 0:
 		v, d := types.SetValueFrom(ctx, types.StringType, lp.ExcludedRealms)
