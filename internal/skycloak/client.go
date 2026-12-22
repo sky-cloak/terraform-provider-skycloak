@@ -1886,9 +1886,10 @@ func (c *Client) InstallExtension(ctx context.Context, clusterID, extensionID st
 }
 
 // UpgradeClusterExtension upgrades an installed extension to the latest
-// available version. The operation is asynchronous.
+// available version. The operation is asynchronous. A 409 is returned at once,
+// never replayed: the caller decides what a refused upgrade means.
 func (c *Client) UpgradeClusterExtension(ctx context.Context, clusterID, extensionID string) (*ClusterExtension, error) {
-	resp, err := c.gen.UpgradeClusterExtensionWithResponse(ctx, cid(clusterID), uid(extensionID), &apiclient.UpgradeClusterExtensionParams{APIVersion: c.ver()})
+	resp, err := c.gen.UpgradeClusterExtensionWithResponse(withFinalConflict(ctx), cid(clusterID), uid(extensionID), &apiclient.UpgradeClusterExtensionParams{APIVersion: c.ver()})
 	if err != nil {
 		return nil, err
 	}
