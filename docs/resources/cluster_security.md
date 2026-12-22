@@ -185,7 +185,7 @@ Optional:
 
 - `endpoint_limits` (Attributes List) Per-path request limits. A path is matched exactly, ignoring the query string. (see [below for nested schema](#nestedatt--rate_limiting--endpoint_limits))
 - `global_rpm` (Number) Global requests-per-minute ceiling.
-- `login_protection` (Attributes) Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is. (see [below for nested schema](#nestedatt--rate_limiting--login_protection))
+- `login_protection` (Attributes) Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting: it needs the rate limiting plan feature and is enforced only while rate limiting is enabled. Off until turned on. Omit the block to leave the stored setting as it is: a block left out of the configuration is not managed, and its stored settings stay on the server. (see [below for nested schema](#nestedatt--rate_limiting--login_protection))
 - `per_ip_rpm` (Number) Per-source-IP requests-per-minute ceiling. `0` turns the per-IP limit off; otherwise the value must be at least `60`.
 - `trusted_ips_or_cidrs` (Set of String) IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the rate limiting plan feature. At most 20 entries. IPv4 CIDRs must be `/16` or narrower and IPv6 CIDRs `/32` or narrower. A bare address is a single host, and the same host or range may not be listed twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply to them. Omit the attribute to leave the stored list as it is; set it to an empty set to clear it.
 
@@ -212,7 +212,7 @@ Required:
 Optional:
 
 - `authorization_rpm` (Number) Requests per minute per client IP for the authorization endpoint. The server default is `120`.
-- `excluded_realms` (Set of String) Names of realms that Login protection does not count.
+- `excluded_realms` (Set of String) Names of realms that Login protection does not count. Removing the attribute keeps the stored list; only an empty set clears it.
 - `form_rpm` (Number) Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. The server default is `20`.
 
 
@@ -231,7 +231,7 @@ Optional:
 
 - `categories` (Attributes) Active rule categories (required when `preset` is `custom`). (see [below for nested schema](#nestedatt--waf--categories))
 - `exclusion_path_match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
-- `exclusion_paths` (List of String) URL paths exempt from inspection.
+- `exclusion_paths` (List of String) URL paths exempt from inspection. In pattern mode, each path must start with `/`. Only `*` can be used as a wildcard. Percent escapes and `**` are not allowed.
 - `rule_exclusions` (Attributes List) CRS rules to disable. (see [below for nested schema](#nestedatt--waf--rule_exclusions))
 - `target_exclusions` (Attributes List) Remove CRS rules from one named parameter, cookie or header only, optionally on given paths. The list is managed in full: removing it clears the stored exclusions. (see [below for nested schema](#nestedatt--waf--target_exclusions))
 
@@ -264,7 +264,7 @@ Required:
 Optional:
 
 - `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
-- `paths` (List of String) Restrict the exclusion to these paths.
+- `paths` (List of String) Restrict the exclusion to these paths. In pattern mode, each path must start with `/`. Only `*` can be used as a wildcard. Percent escapes and `**` are not allowed.
 
 
 <a id="nestedatt--waf--target_exclusions"></a>
@@ -272,11 +272,11 @@ Optional:
 
 Required:
 
-- `name` (String) Literal name of the parameter, cookie or header. It is not a pattern.
+- `name` (String) Literal name of the parameter, cookie or header (1 to 500 characters).
 - `rule_ids` (List of String) Single OWASP CRS rule IDs (digits only, no ranges) to remove from the target.
 - `target` (String) The part of the request: `ARGS`, `ARGS_GET`, `ARGS_POST`, `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` or `REQUEST_HEADERS`.
 
 Optional:
 
 - `match_type` (String) How paths are matched: `prefix` (the request path starts with the path) or `pattern` (`*` matches exactly one path segment, everything else is literal, and the pattern must match the whole path). Defaults to `prefix`.
-- `paths` (List of String) Restrict the exclusion to these paths. It applies to every path when omitted.
+- `paths` (List of String) Restrict the exclusion to these paths. It applies to every path when omitted. In pattern mode, each path must start with `/`. Only `*` can be used as a wildcard. Percent escapes and `**` are not allowed.

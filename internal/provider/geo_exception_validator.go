@@ -20,7 +20,7 @@ const (
 // the API does: an IPv4 or IPv6 address or CIDR, no IPv4-mapped IPv6 form, an
 // IPv4 CIDR no wider than /16 and an IPv6 CIDR no wider than /48.
 func validateGeoExceptionEntry(entry string) error {
-	addr, bits, isCIDR, err := parseGeoExceptionEntry(entry)
+	addr, bits, isCIDR, err := parseIPOrCIDR(entry)
 	if err != nil {
 		return fmt.Errorf("%q is not a valid IPv4 or IPv6 address or CIDR", entry)
 	}
@@ -39,7 +39,7 @@ func validateGeoExceptionEntry(entry string) error {
 	return nil
 }
 
-func parseGeoExceptionEntry(entry string) (addr netip.Addr, bits int, isCIDR bool, err error) {
+func parseIPOrCIDR(entry string) (addr netip.Addr, bits int, isCIDR bool, err error) {
 	if strings.Contains(entry, "/") {
 		p, err := netip.ParsePrefix(entry)
 		if err != nil {

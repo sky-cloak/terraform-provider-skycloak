@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -140,32 +141,36 @@ func TestIPAccessEnabledFalseWithPathRulesFailsAtPlan(t *testing.T) {
 func TestModifyPlanTurnsOnWithPathRules(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name    string
-		config  tftypes.Value
-		rules   int
-		want    tftypes.Value
-		changed bool
+		name   string
+		config tftypes.Value
+		rules  int
+		want   types.Bool
 	}{
-		{"unset with rules", tftypes.NewValue(tftypes.Bool, nil), 1, tftypes.NewValue(tftypes.Bool, true), true},
-		{"unset without rules", tftypes.NewValue(tftypes.Bool, nil), 0, tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue), false},
-		{"set false", tftypes.NewValue(tftypes.Bool, false), 0, tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue), false},
+		{"unset with rules", tftypes.NewValue(tftypes.Bool, nil), 1, types.BoolValue(true)},
+		{"unset without rules", tftypes.NewValue(tftypes.Bool, nil), 0, types.BoolUnknown()},
+		{"set false", tftypes.NewValue(tftypes.Bool, false), 0, types.BoolValue(false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rules := ruleList(t, tc.rules)
 			sr, cfg := securityConfig(t, tc.config, rules)
 			plan := tfsdk.Plan{Schema: sr.Schema, Raw: cfg.Raw.Copy()}
-			if err := plan.SetAttribute(ctx, path.Root("ip_access_control_enabled"), types.BoolUnknown()); err != nil {
-				t.Fatal(err)
+			switchPath := path.Root("ip_access_control_enabled")
+			if tc.config.IsNull() {
+				if diags := plan.SetAttribute(ctx, switchPath, types.BoolUnknown()); diags.HasError() {
+					t.Fatal(diags)
+				}
 			}
 			resp := resource.ModifyPlanResponse{Plan: plan}
 			(&clusterSecurityResource{}).ModifyPlan(ctx, resource.ModifyPlanRequest{Config: cfg, Plan: plan}, &resp)
-			var got types.Bool
-			resp.Plan.GetAttribute(ctx, path.Root("ip_access_control_enabled"), &got)
-			if tc.changed && (got.IsUnknown() || !got.ValueBool()) {
-				t.Fatalf("got %v", got)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
 			}
-			if !tc.changed && !got.IsUnknown() {
-				t.Fatalf("got %v", got)
+			var got types.Bool
+			if diags := resp.Plan.GetAttribute(ctx, switchPath, &got); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if !got.Equal(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -247,11 +252,10 @@ func TestWAFTargetExclusionValidators(t *testing.T) {
 			t.Errorf("target %q: rejected = %v, want %v", tc.v, got, tc.fail)
 		}
 	}
-	if !rejectedString(attrs["name"].(schema.StringAttribute), "") {
-		t.Error("an empty name must be refused")
-	}
-	if rejectedString(attrs["name"].(schema.StringAttribute), "redirect_uri") {
-		t.Error("a name must be accepted")
+	for _, n := range []int{0, 1, 500, 501} {
+		if got := rejectedString(attrs["name"].(schema.StringAttribute), strings.Repeat("a", n)); got != (n < 1 || n > 500) {
+			t.Errorf("name length %d: rejected = %v", n, got)
+		}
 	}
 
 	ids := attrs["rule_ids"].(schema.ListAttribute)
@@ -269,5 +273,72 @@ func TestWAFTargetExclusionValidators(t *testing.T) {
 		if failed != tc.fail {
 			t.Errorf("rule_ids %v: rejected = %v, want %v", tc.v, failed, tc.fail)
 		}
+	}
+}
+
+func TestWAFExclusionPathsAtPlan(t *testing.T) {
+	ctx := context.Background()
+	r := &clusterSecurityResource{}
+	var sr resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &sr)
+	pattern := types.StringValue("pattern")
+	for _, tc := range []struct {
+		name      string
+		matchType types.String
+		value     types.String
+		want      string
+	}{
+		{"empty", pattern, types.StringValue(""), "empty"},
+		{"blank", pattern, types.StringValue(" "), "empty"},
+		{"relative", pattern, types.StringValue("app/*"), "start with /"},
+		{"question mark", pattern, types.StringValue("/app/?"), "wildcard"},
+		{"character class", pattern, types.StringValue("/app/[ab]"), "wildcard"},
+		{"double star", pattern, types.StringValue("/app/**"), "**"},
+		{"escape", pattern, types.StringValue("/app/%20"), "Percent escapes"},
+		{"space", pattern, types.StringValue("/app/my file"), "URL path characters"},
+		{"non-ASCII", pattern, types.StringValue("/app/café"), "URL path characters"},
+		{"valid", pattern, types.StringValue("/app/*/item-*.json"), ""},
+		{"prefix", types.StringValue("prefix"), types.StringValue("/app/%20"), ""},
+		{"default", types.StringNull(), types.StringValue("/app/%20"), ""},
+		{"unknown match type", types.StringUnknown(), types.StringValue(""), ""},
+		{"unknown path", pattern, types.StringUnknown(), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths, diags := types.ListValueFrom(ctx, types.StringType, []types.String{types.StringUnknown(), tc.value})
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			ids := types.ListNull(types.StringType)
+			state := tfsdk.State{Schema: sr.Schema}
+			if diags := state.Set(ctx, &clusterSecurityModel{
+				DenyIPsOrCIDRs: types.SetNull(types.StringType),
+				WAF: &wafModel{
+					ExclusionPaths: paths, ExclusionPathMatchType: tc.matchType,
+					RuleExclusions:   []wafRuleExclusionModel{{RuleIDs: ids, Paths: paths, MatchType: tc.matchType}},
+					TargetExclusions: []wafTargetExclusionModel{{RuleIDs: ids, Paths: paths, MatchType: tc.matchType}},
+				},
+			}); diags.HasError() {
+				t.Fatal(diags)
+			}
+			var resp resource.ValidateConfigResponse
+			r.ValidateConfig(ctx, resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: sr.Schema, Raw: state.Raw}}, &resp)
+			errs := resp.Diagnostics.Errors()
+			if tc.want == "" {
+				if len(errs) != 0 {
+					t.Fatal(errs)
+				}
+				return
+			}
+			wantPaths := []string{"waf.exclusion_paths[1]", "waf.rule_exclusions[0].paths[1]", "waf.target_exclusions[0].paths[1]"}
+			if len(errs) != len(wantPaths) {
+				t.Fatalf("expected errors for all three path lists, got %v", errs)
+			}
+			for i, err := range errs {
+				d, ok := err.(diag.DiagnosticWithPath)
+				if !ok || d.Path().String() != wantPaths[i] || !strings.Contains(err.Detail(), tc.want) {
+					t.Errorf("expected %q at %s, got %v", tc.want, wantPaths[i], err)
+				}
+			}
+		})
 	}
 }

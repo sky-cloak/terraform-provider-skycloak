@@ -74,6 +74,7 @@ To try the provider by hand, build it and point Terraform at the local binary wi
   - PATCH: bug fixes, no schema change. MINOR: new resources/data sources or new optional attributes. MAJOR: removed/renamed attributes or resources, or any state-breaking change.
 - **State compatibility:** never remove/rename an attribute without a state-upgrade path; new attributes are `Optional`/`Computed`.
 - **API surface** is pinned via the `api_version` provider argument (`API-Version` header), independent of the provider version.
+- **Target API version:** the committed file `internal/apiclient/api-version.pin` names the one version `DefaultAPIVersion` is generated as. It must be one of the entries of the spec's `Versions` enum, which may hold several; `gen-version` fails, naming the pin and the entries, when it is not, or when the file is missing, empty or holds more than one value. To change the target: edit the pin, run `make generate`, and open a reviewed pull request. Spec syncs never edit the pin. A unit test fails when `version.gen.go` differs from the pin.
 - **Conventional commits** (`feat:`/`fix:`/`docs:`…) drive release notes.
 - **Releasing:** releases are cut by pushing a `vX.Y.Z` tag; the repo no longer tags itself. Move `## [Unreleased]` under a new version heading, then push the tag:
   ```bash
