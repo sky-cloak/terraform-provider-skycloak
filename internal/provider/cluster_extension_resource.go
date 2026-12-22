@@ -89,8 +89,8 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				Optional:            true,
 				ElementType:         types.StringType,
 				Sensitive:           true,
-				DeprecationMessage:  "The values are stored in the Terraform state. Use parameters_wo and parameters_wo_version instead.",
-				MarkdownDescription: "Parameter values keyed by parameter `key`. **Deprecated:** the values are stored in the Terraform state; use `parameters_wo` and `parameters_wo_version` instead. They are never read back from the API. Changing this reinstalls the extension. Conflicts with `parameters_wo`.",
+				DeprecationMessage:  "The values are stored in the Terraform state. Use parameters_wo and parameters_wo_version instead. parameters will be removed in the next major release.",
+				MarkdownDescription: "Parameter values keyed by parameter `key`. **Deprecated:** the values are stored in the Terraform state; use `parameters_wo` and `parameters_wo_version` instead. `parameters` will be removed in the next major release. They are never read back from the API. Changing this reinstalls the extension. Conflicts with `parameters_wo`.",
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
 				Validators:          []validator.Map{mapvalidator.ConflictsWith(path.MatchRoot("parameters_wo"))},
 			},
@@ -124,7 +124,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				Default:  stringdefault.StaticString(clusterExtensionWaitNone),
 				MarkdownDescription: "What the apply waits for. With `none` (the default), the apply ends as soon as Skycloak accepts the install, upgrade or removal, so `status` can still be `installing`. " +
 					"With `active`, the apply waits until the extension is `active`, and after an upgrade until it runs the new `version`. On destroy, it waits until the extension is removed. " +
-					"The wait ends with an error when the status is `failed`, when an upgrade ends on a version other than the previous or the requested one, or after 30 minutes. Reads that fail on the network or with a 429 or a 5xx are retried until then. If a create fails, the extension stays in state marked as tainted, and the next apply reinstalls it. If an upgrade fails, the previous `version` stays in state, and the next plan tries the upgrade again. Changing only `wait_for` does not change anything on the cluster.",
+					"The wait ends with an error when the status is `failed`, when an upgrade ends on a version other than the previous or the requested one, or after 30 minutes. Reads that fail on the network or with a 429 or a 5xx are retried until then. If a create fails, the extension stays in state marked as tainted, and the next apply reinstalls it. If an upgrade fails, the previous `version` stays in state, and the next plan tries the upgrade again. With `none`, the only status check is the read right after the upgrade is accepted: an upgrade already `failed` then keeps the previous `version`, but a failure after the apply is not retried, because the new `version` is already saved; use `active` to catch it. Changing only `wait_for` does not change anything on the cluster.",
 				Validators: []validator.String{stringvalidator.OneOf(clusterExtensionWaitNone, clusterExtensionWaitActive)},
 			},
 			"extension_name":    schema.StringAttribute{Computed: true, MarkdownDescription: "Extension display name.", PlanModifiers: useState},
@@ -469,6 +469,12 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to read cluster extension", err.Error())
 			return
+		}
+		// Without a wait, the read after the upgrade is the only status check:
+		// an upgrade that has already failed keeps the previous version, so
+		// the next plan retries it.
+		if waitVersion != "" && ext.Status == skycloak.ClusterExtensionFailed {
+			waitErr = fmt.Errorf("extension %s on cluster %s failed after the upgrade was accepted (installed version %q)", extensionID, clusterID, ext.InstalledVersion)
 		}
 	}
 	if ext == nil {

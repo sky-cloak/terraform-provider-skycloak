@@ -89,6 +89,13 @@ func TestWaitForClusterExtension(t *testing.T) {
 			wantGets: 2, wantVer: "1.2.0", wantError: `active on version "1.2.0", not the requested "1.1.0" or the previous "1.0.0"`,
 		},
 		{
+			name:     "active again on the previous version after installing ends the wait at once",
+			script:   []string{installJSON("active", "1.0.0", "1.1.0", true), installJSON("installing", "1.0.0", "1.1.0", false), installJSON("active", "1.0.0", "1.1.0", true)},
+			want:     "1.1.0",
+			from:     "1.0.0",
+			wantGets: 3, wantVer: "1.0.0", wantError: `active again on the previous version "1.0.0"`,
+		},
+		{
 			name:     "without a previous version any other active version keeps polling",
 			script:   []string{installJSON("active", "1.2.0", "1.2.0", false), installJSON("active", "1.1.0", "1.1.0", false)},
 			want:     "1.1.0",

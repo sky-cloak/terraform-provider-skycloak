@@ -63,7 +63,10 @@ func timeoutDetail(ext *ClusterExtension, readErr error, withVersion bool) strin
 // finished one. fromVersion is the version the wait starts from: an install
 // that is active on neither fromVersion nor wantVersion ended on a version
 // nobody asked for, for example because a newer one was published meanwhile,
-// and the wait fails at once instead of running into the timeout. A `failed`
+// and the wait fails at once instead of running into the timeout. So does an
+// install that was seen `installing` and is then active on fromVersion again:
+// the operation ended without the upgrade. Before that, active on fromVersion
+// only means the upgrade has not started yet. A `failed`
 // install returns the install together with an error. A read that fails
 // because of the network, or with a 429 or a 5xx, is polled again. The last
 // install read is returned with a timeout or cancellation error, so the caller
@@ -73,6 +76,7 @@ func (c *Client) WaitForClusterExtension(ctx context.Context, clusterID, extensi
 	defer ticker.Stop()
 
 	var lastReadErr error
+	sawInstalling := false
 	defer func() {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded && (ext != nil || lastReadErr != nil) {
 			err = fmt.Errorf("extension %s on cluster %s timed out%s: %w", extensionID, clusterID, timeoutDetail(ext, lastReadErr, true), err)
@@ -94,6 +98,12 @@ func (c *Client) WaitForClusterExtension(ctx context.Context, clusterID, extensi
 					return ext, fmt.Errorf("extension %s on cluster %s is active on version %q, not the requested %q or the previous %q; another version was installed meanwhile",
 						extensionID, clusterID, current.InstalledVersion, wantVersion, fromVersion)
 				}
+				if fromVersion != "" && sawInstalling {
+					return ext, fmt.Errorf("extension %s on cluster %s is active again on the previous version %q after an operation, not on the requested %q",
+						extensionID, clusterID, fromVersion, wantVersion)
+				}
+			case ClusterExtensionInstalling:
+				sawInstalling = true
 			case ClusterExtensionFailed:
 				return ext, fmt.Errorf("extension %s on cluster %s failed (installed version %q)", extensionID, clusterID, current.InstalledVersion)
 			case ClusterExtensionRemoving:
