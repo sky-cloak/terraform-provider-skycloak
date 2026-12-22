@@ -97,6 +97,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 			"parameters_wo": schema.MapAttribute{
 				Optional:            true,
 				WriteOnly:           true,
+				Sensitive:           true,
 				ElementType:         types.StringType,
 				MarkdownDescription: "Parameter values keyed by parameter `key`, sent with the install and never stored in the Terraform state or plan. Requires Terraform 1.11 or later. Terraform cannot see a change to write-only values, so set `parameters_wo_version` with it and change that to reinstall the extension with new values. Conflicts with `parameters`.",
 				Validators:          []validator.Map{mapvalidator.AlsoRequires(path.MatchRoot("parameters_wo_version"))},
@@ -111,7 +112,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				Optional: true,
 				MarkdownDescription: "The version the extension should run. Changing it upgrades the installed extension in place; removing it never changes the installed version. " +
 					"The Skycloak API installs and upgrades an extension only to its latest available version (`available_version`), so any other version is refused at plan time. " +
-					"Every change of `version` is checked against a fresh read of the install, and the new `version` is saved only once the API confirms it. An upgrade is refused at apply when the extension is not `active`, is pinned by Skycloak support, or when `version` is no longer the latest available version because a newer one was published after the plan, and the previous `version` stays in state. An operation already in progress, for example an upgrade a previous apply started and gave up waiting for, is waited for only when it lands on `version`; otherwise it is refused. An upgrade the API refuses with a conflict succeeds only if the extension is already `active` on `version`, and an upgrade the API accepts towards another version fails the apply. " +
+					"Every change of `version` is checked against a fresh read of the install, and the new `version` is saved only once the API confirms it. An upgrade is refused at apply when the extension is not `active`, is pinned by Skycloak support, or when `version` is no longer the latest available version because a newer one was published after the plan, and the previous `version` stays in state. An operation already in progress, for example an upgrade a previous apply started and gave up waiting for, is waited for only when the API reports `version` as its `available_version`, the version an upgrade lands on; otherwise it is refused. The API reports no target for an operation in progress, so this is the closest check available. An upgrade the API refuses with a conflict succeeds only if the extension is already `active` on `version`, and an upgrade the API accepts towards another version fails the apply. " +
 					"A custom extension's `available_version` becomes the version you publish last. For platform extensions, `installed_version` and `available_version` can be `unknown`, so `version` is meant for custom extensions. " +
 					"Changed `parameters` or `parameters_wo_version` reinstall the extension, and the reinstall is refused at plan time when `version` is not the latest available version. When `parameters` are not known until apply, the version is checked only after the install. A changed `cluster_id` or `extension_id` is a different install, so it is checked only after the install, as on create. " +
 					"On create with `wait_for = \"active\"`, the apply fails if the installed version is not this one. With `wait_for = \"none\"` the installed version is not known yet, so the apply fails only if the API reports a different `available_version`. " +
@@ -169,9 +170,20 @@ func (r *clusterExtensionResource) Create(ctx context.Context, req resource.Crea
 	clusterID, extensionID := plan.ClusterID.ValueString(), plan.ExtensionID.ValueString()
 	// A reinstall runs Delete with the old wait_for, which may not have waited
 	// for the removal. Installing while it is still removing would race it.
-	if err := r.waitForRemoval(ctx, clusterID, extensionID); err != nil {
-		resp.Diagnostics.AddError("Extension is still being removed", err.Error())
+	existing, err := r.client.GetClusterExtension(ctx, clusterID, extensionID)
+	switch {
+	case skycloak.IsNotFound(err):
+	case err != nil:
+		resp.Diagnostics.AddError("Unable to read cluster extension", "Before installing, the provider checks whether an earlier removal is still running: "+err.Error())
 		return
+	case existing.Status == skycloak.ClusterExtensionRemoving:
+		waitCtx, cancel := context.WithTimeout(ctx, clusterExtensionTimeout)
+		err := r.client.WaitForClusterExtensionGone(waitCtx, clusterID, extensionID)
+		cancel()
+		if err != nil {
+			resp.Diagnostics.AddError("Extension is still being removed", err.Error())
+			return
+		}
 	}
 	ext, err := r.client.InstallExtension(ctx, clusterID, extensionID, params)
 	if err != nil {
@@ -217,24 +229,6 @@ func (r *clusterExtensionResource) Create(ctx context.Context, req resource.Crea
 			fmt.Sprintf("Skycloak installs version %q, not the configured version %q. The Skycloak API installs the latest available version. Set version to %q, or publish version %q first. The extension is saved in state and marked as tainted, so the next apply uninstalls and reinstalls it.",
 				got, want, got, want))
 	}
-}
-
-// waitForRemoval waits, whatever wait_for says, until an earlier removal of the
-// extension from the cluster finishes. Anything other than a removal in
-// progress is left to the install.
-func (r *clusterExtensionResource) waitForRemoval(ctx context.Context, clusterID, extensionID string) error {
-	existing, err := r.client.GetClusterExtension(ctx, clusterID, extensionID)
-	switch {
-	case skycloak.IsNotFound(err):
-		return nil
-	case err != nil:
-		return err
-	case existing.Status != skycloak.ClusterExtensionRemoving:
-		return nil
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, clusterExtensionTimeout)
-	defer cancel()
-	return r.client.WaitForClusterExtensionGone(waitCtx, clusterID, extensionID)
 }
 
 func (r *clusterExtensionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -300,8 +294,8 @@ func (r *clusterExtensionResource) ModifyPlan(ctx context.Context, req resource.
 		resp.Diagnostics.AddError("Unable to read cluster extension", err.Error())
 		return
 	}
-	if !reinstall && ext.Status != skycloak.ClusterExtensionInstalling && ext.InstalledVersion == want {
-		return // already runs it; there is nothing to upgrade
+	if !reinstall && alreadyOn(ext, want) {
+		return // there is nothing to upgrade
 	}
 	if ext.AvailableVersion == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("version"), "Version cannot be upgraded to",
@@ -318,6 +312,15 @@ func (r *clusterExtensionResource) ModifyPlan(ctx context.Context, req resource.
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("upgrade_available"), types.BoolUnknown())...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), types.StringUnknown())...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("installed_at"), types.StringUnknown())...)
+}
+
+// alreadyOn reports whether the install runs version with no operation in
+// progress and is not being removed, so a version change needs no upgrade. A
+// failed install on that version counts: no upgrade would change it, and its
+// status shows the failure.
+func alreadyOn(ext *skycloak.ClusterExtension, version string) bool {
+	return ext.InstalledVersion == version &&
+		(ext.Status == skycloak.ClusterExtensionActive || ext.Status == skycloak.ClusterExtensionFailed)
 }
 
 // parametersKnown reports whether the map and every value in it is known.
@@ -390,10 +393,8 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 			return
 		}
 		switch {
-		case current.Status != skycloak.ClusterExtensionInstalling && current.InstalledVersion == wantVersion:
-			// Already there: the API reports the version installed and no
-			// operation in progress. There is nothing to upgrade, whatever the
-			// status shows.
+		case alreadyOn(current, wantVersion):
+			// Already there: nothing to upgrade.
 		case current.Status == skycloak.ClusterExtensionInstalling:
 			// An upgrade an earlier apply started is waited for, but only when
 			// it lands on the requested version.

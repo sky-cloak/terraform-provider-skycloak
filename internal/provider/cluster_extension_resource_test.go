@@ -28,6 +28,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
 )
@@ -533,6 +534,7 @@ func TestClusterExtensionResourceWriteOnlyParameters(t *testing.T) {
 	}
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_11_0)},
 		Steps: []resource.TestStep{
 			{
 				Config: clusterExtensionConfig(f.server.URL, active, `parameters_wo = { sender_password = "first-secret" }`, `parameters_wo_version = 1`),
@@ -580,6 +582,7 @@ func TestClusterExtensionWriteOnlyParametersValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_11_0)},
 				Steps: []resource.TestStep{{
 					Config:      clusterExtensionConfig("http://127.0.0.1:1", c.attrs...),
 					PlanOnly:    true,
@@ -1030,6 +1033,15 @@ func TestClusterExtensionCreate(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a failed read before the install is reported as a read error", func(t *testing.T) {
+		fastExtensionWaits(t, 5*time.Second)
+		f := newExtensionAPI(t, "1.0.0")
+		f.failNextGet = true
+		got, errText := newExtensionHarness(t, f).create(extPlanModel("", "none"))
+		if _, _, installs, _, _ := f.counts(); !strings.Contains(errText, "Unable to read cluster extension") || installs != 0 || got != nil {
+			t.Fatalf("error=%q installs=%d state=%+v", errText, installs, got)
+		}
+	})
 	t.Run("a removal that does not finish fails before any install", func(t *testing.T) {
 		fastExtensionWaits(t, 200*time.Millisecond)
 		f := newExtensionAPI(t, "1.0.0")
@@ -1171,6 +1183,18 @@ func TestClusterExtensionUpdate(t *testing.T) {
 			if !strings.Contains(errText, want) {
 				t.Fatalf("error = %q, want %q", errText, want)
 			}
+		}
+		if got == nil || !got.Version.IsNull() {
+			t.Fatalf("the previous version must stay in state: %+v", got)
+		}
+	})
+	t.Run("an install being removed is not already on the version", func(t *testing.T) {
+		fastExtensionWaits(t, 5*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.rec = &fakeInstall{status: "removing", installed: "1.1.0", removing: true, pending: []string{"removing"}}
+		got, errText := newExtensionHarness(t, f).update(extPlanModel("1.1.0", "none"), prior("none"))
+		if !strings.Contains(errText, "Extension cannot be upgraded") || !strings.Contains(errText, "removing") {
+			t.Fatalf("error = %q, want a refusal naming the removal", errText)
 		}
 		if got == nil || !got.Version.IsNull() {
 			t.Fatalf("the previous version must stay in state: %+v", got)
