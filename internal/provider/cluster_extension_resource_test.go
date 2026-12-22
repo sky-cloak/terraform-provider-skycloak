@@ -87,6 +87,8 @@ type extensionAPI struct {
 	// beforeUpgrade runs, under the lock, when an upgrade call arrives: a
 	// change another client made between the provider's read and its call.
 	beforeUpgrade func()
+	// installParams are the parameters the last install request carried.
+	installParams map[string]string
 	server        *httptest.Server
 }
 
@@ -193,11 +195,13 @@ func (f *extensionAPI) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == base:
 		f.installs++
 		var body struct {
-			ExtensionID string `json:"extension_id"`
+			ExtensionID string            `json:"extension_id"`
+			Parameters  map[string]string `json:"parameters"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ExtensionID != testExtensionID {
 			f.t.Errorf("unexpected install body: %v %+v", err, body)
 		}
+		f.installParams = body.Parameters
 		if f.rec != nil {
 			problem(http.StatusConflict, "already installed")
 			return
@@ -500,6 +504,92 @@ func TestClusterExtensionResourceReplacement(t *testing.T) {
 	})
 }
 
+// TestClusterExtensionResourceWriteOnlyParameters sends parameters_wo with the
+// install and never stores the values. A changed value alone plans nothing;
+// a changed parameters_wo_version reinstalls with the current values.
+func TestClusterExtensionResourceWriteOnlyParameters(t *testing.T) {
+	fastExtensionWaits(t, 5*time.Second)
+	f := newExtensionAPI(t, "1.0.0")
+	active := `wait_for = "active"`
+	installedWith := func(want string) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if got := f.installParams["sender_password"]; got != want {
+				return fmt.Errorf("the install sent sender_password = %q, want %q", got, want)
+			}
+			return nil
+		}
+	}
+	notInState := func(secret string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			for k, v := range s.RootModule().Resources[clusterExtensionAddr].Primary.Attributes {
+				if strings.Contains(v, secret) {
+					return fmt.Errorf("state attribute %s holds the write-only value", k)
+				}
+			}
+			return nil
+		}
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: clusterExtensionConfig(f.server.URL, active, `parameters_wo = { sender_password = "first-secret" }`, `parameters_wo_version = 1`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					installedWith("first-secret"),
+					notInState("first-secret"),
+					resource.TestCheckNoResourceAttr(clusterExtensionAddr, "parameters_wo"),
+					resource.TestCheckResourceAttr(clusterExtensionAddr, "parameters_wo_version", "1"),
+				),
+			},
+			{
+				// Terraform cannot see a write-only change: nothing is planned.
+				Config:   clusterExtensionConfig(f.server.URL, active, `parameters_wo = { sender_password = "second-secret" }`, `parameters_wo_version = 1`),
+				PlanOnly: true,
+			},
+			{
+				Config: clusterExtensionConfig(f.server.URL, active, `parameters_wo = { sender_password = "second-secret" }`, `parameters_wo_version = 2`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(clusterExtensionAddr, plancheck.ResourceActionDestroyBeforeCreate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					installedWith("second-secret"),
+					notInState("second-secret"),
+					func(*terraform.State) error {
+						if _, _, installs, _, deletes := f.counts(); installs != 2 || deletes != 1 {
+							return fmt.Errorf("installs=%d deletes=%d, want one reinstall", installs, deletes)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+func TestClusterExtensionWriteOnlyParametersValidation(t *testing.T) {
+	for name, c := range map[string]struct {
+		attrs []string
+		want  string
+	}{
+		"both parameter attributes": {[]string{`parameters = { a = "1" }`, `parameters_wo = { a = "1" }`, `parameters_wo_version = 1`}, `(?s)Invalid\s+Attribute\s+Combination`},
+		"values without a version":  {[]string{`parameters_wo = { a = "1" }`}, `(?s)parameters_wo_version.*must\s+be\s+specified`},
+		"a version without values":  {[]string{`parameters_wo_version = 1`}, `(?s)parameters_wo.*must\s+be\s+specified`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{{
+					Config:      clusterExtensionConfig("http://127.0.0.1:1", c.attrs...),
+					PlanOnly:    true,
+					ExpectError: regexp.MustCompile(c.want),
+				}},
+			})
+		})
+	}
+}
+
 // TestClusterExtensionResourceReplacementWaitsForRemoval changes wait_for from
 // none to active together with the parameters. Delete runs with the old
 // wait_for and returns while the old install is still removing; the new install
@@ -763,19 +853,21 @@ func optString(v string) types.String {
 // attributes are unknown.
 func extPlanModel(version, waitFor string) clusterExtensionModel {
 	return clusterExtensionModel{
-		ID:               types.StringUnknown(),
-		ClusterID:        types.StringValue(testExtClusterID),
-		ExtensionID:      types.StringValue(testExtensionID),
-		Parameters:       types.MapNull(types.StringType),
-		Version:          optString(version),
-		WaitFor:          optString(waitFor),
-		ExtensionName:    types.StringUnknown(),
-		Source:           types.StringUnknown(),
-		InstalledVersion: types.StringUnknown(),
-		AvailableVersion: types.StringUnknown(),
-		Status:           types.StringUnknown(),
-		UpgradeAvailable: types.BoolUnknown(),
-		InstalledAt:      types.StringUnknown(),
+		ID:                  types.StringUnknown(),
+		ClusterID:           types.StringValue(testExtClusterID),
+		ExtensionID:         types.StringValue(testExtensionID),
+		Parameters:          types.MapNull(types.StringType),
+		ParametersWO:        types.MapNull(types.StringType),
+		ParametersWOVersion: types.Int64Null(),
+		Version:             optString(version),
+		WaitFor:             optString(waitFor),
+		ExtensionName:       types.StringUnknown(),
+		Source:              types.StringUnknown(),
+		InstalledVersion:    types.StringUnknown(),
+		AvailableVersion:    types.StringUnknown(),
+		Status:              types.StringUnknown(),
+		UpgradeAvailable:    types.BoolUnknown(),
+		InstalledAt:         types.StringUnknown(),
 	}
 }
 
@@ -820,7 +912,7 @@ func (h *extensionHarness) stored(state tfsdk.State) *clusterExtensionModel {
 
 func (h *extensionHarness) create(plan clusterExtensionModel) (*clusterExtensionModel, string) {
 	h.t.Helper()
-	req := frameworkresource.CreateRequest{Plan: tfsdk.Plan{Schema: h.schema, Raw: h.raw(&plan)}}
+	req := frameworkresource.CreateRequest{Plan: tfsdk.Plan{Schema: h.schema, Raw: h.raw(&plan)}, Config: tfsdk.Config{Schema: h.schema, Raw: h.raw(&plan)}}
 	resp := frameworkresource.CreateResponse{State: tfsdk.State{Schema: h.schema, Raw: h.raw(nil)}}
 	h.r.Create(h.ctx, req, &resp)
 	return h.stored(resp.State), diagText(resp.Diagnostics.Errors())

@@ -17,7 +17,11 @@ resource "skycloak_cluster_extension" "magic_link" {
   # any other value is refused at plan time. Leave it out to never upgrade.
   # version = "1.2.0"
 
-  parameters = {
-    sender_email = "no-reply@example.com"
+  # Write-only (Terraform 1.11 or later): sent with the install, never stored in
+  # the state. Change parameters_wo_version to reinstall with new values.
+  parameters_wo = {
+    sender_email    = "no-reply@example.com"
+    sender_password = var.sender_password
   }
+  parameters_wo_version = 1
 }

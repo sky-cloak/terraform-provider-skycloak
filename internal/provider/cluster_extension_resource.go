@@ -6,10 +6,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -44,19 +47,23 @@ type clusterExtensionResource struct {
 func NewClusterExtensionResource() resource.Resource { return &clusterExtensionResource{} }
 
 type clusterExtensionModel struct {
-	ID               types.String `tfsdk:"id"`
-	ClusterID        types.String `tfsdk:"cluster_id"`
-	ExtensionID      types.String `tfsdk:"extension_id"`
-	Parameters       types.Map    `tfsdk:"parameters"`
-	Version          types.String `tfsdk:"version"`
-	WaitFor          types.String `tfsdk:"wait_for"`
-	ExtensionName    types.String `tfsdk:"extension_name"`
-	Source           types.String `tfsdk:"source"`
-	InstalledVersion types.String `tfsdk:"installed_version"`
-	AvailableVersion types.String `tfsdk:"available_version"`
-	Status           types.String `tfsdk:"status"`
-	UpgradeAvailable types.Bool   `tfsdk:"upgrade_available"`
-	InstalledAt      types.String `tfsdk:"installed_at"`
+	ID          types.String `tfsdk:"id"`
+	ClusterID   types.String `tfsdk:"cluster_id"`
+	ExtensionID types.String `tfsdk:"extension_id"`
+	Parameters  types.Map    `tfsdk:"parameters"`
+	// ParametersWO is always null in the plan and state; the values are read
+	// from the configuration on create.
+	ParametersWO        types.Map    `tfsdk:"parameters_wo"`
+	ParametersWOVersion types.Int64  `tfsdk:"parameters_wo_version"`
+	Version             types.String `tfsdk:"version"`
+	WaitFor             types.String `tfsdk:"wait_for"`
+	ExtensionName       types.String `tfsdk:"extension_name"`
+	Source              types.String `tfsdk:"source"`
+	InstalledVersion    types.String `tfsdk:"installed_version"`
+	AvailableVersion    types.String `tfsdk:"available_version"`
+	Status              types.String `tfsdk:"status"`
+	UpgradeAvailable    types.Bool   `tfsdk:"upgrade_available"`
+	InstalledAt         types.String `tfsdk:"installed_at"`
 }
 
 func (r *clusterExtensionResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -67,7 +74,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 	requiresReplace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	useState := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Installs a platform or custom extension on a cluster. Installation is asynchronous; the `status` reflects provisioning progress, and `wait_for` makes the apply wait for it. Changing `extension_id` or `parameters` reinstalls the extension: it is uninstalled and installed again. Whatever `wait_for` is, an install that is still `removing` is waited for (up to 30 minutes) before the new one starts. Changing `version` upgrades it in place. " +
+		MarkdownDescription: "Installs a platform or custom extension on a cluster. Installation is asynchronous; the `status` reflects provisioning progress, and `wait_for` makes the apply wait for it. Changing `extension_id`, `parameters` or `parameters_wo_version` reinstalls the extension: it is uninstalled and installed again. Whatever `wait_for` is, an install that is still `removing` is waited for (up to 30 minutes) before the new one starts. Changing `version` upgrades it in place. " +
 			"A create that fails, or installs a version other than `version`, leaves the extension in state marked as tainted, so the next apply uninstalls and reinstalls it. " +
 			"A failed upgrade does not taint it: the previous `version` stays in state, with the status the API reported, and the next plan retries the upgrade.",
 		Attributes: map[string]schema.Attribute{
@@ -82,8 +89,23 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				Optional:            true,
 				ElementType:         types.StringType,
 				Sensitive:           true,
-				MarkdownDescription: "Parameter values keyed by parameter `key`. Write-only (sensitive values are never read back). Changing this reinstalls the extension.",
+				DeprecationMessage:  "The values are stored in the Terraform state. Use parameters_wo and parameters_wo_version instead.",
+				MarkdownDescription: "Parameter values keyed by parameter `key`. **Deprecated:** the values are stored in the Terraform state; use `parameters_wo` and `parameters_wo_version` instead. They are never read back from the API. Changing this reinstalls the extension. Conflicts with `parameters_wo`.",
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
+				Validators:          []validator.Map{mapvalidator.ConflictsWith(path.MatchRoot("parameters_wo"))},
+			},
+			"parameters_wo": schema.MapAttribute{
+				Optional:            true,
+				WriteOnly:           true,
+				ElementType:         types.StringType,
+				MarkdownDescription: "Parameter values keyed by parameter `key`, sent with the install and never stored in the Terraform state or plan. Requires Terraform 1.11 or later. Terraform cannot see a change to write-only values, so set `parameters_wo_version` with it and change that to reinstall the extension with new values. Conflicts with `parameters`.",
+				Validators:          []validator.Map{mapvalidator.AlsoRequires(path.MatchRoot("parameters_wo_version"))},
+			},
+			"parameters_wo_version": schema.Int64Attribute{
+				Optional:            true,
+				MarkdownDescription: "A number you change, for example by one, to reinstall the extension with the current `parameters_wo` values. It is stored in state; the values are not. Requires `parameters_wo`.",
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
+				Validators:          []validator.Int64{int64validator.AlsoRequires(path.MatchRoot("parameters_wo"))},
 			},
 			"version": schema.StringAttribute{
 				Optional: true,
@@ -91,7 +113,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 					"The Skycloak API installs and upgrades an extension only to its latest available version (`available_version`), so any other version is refused at plan time. " +
 					"Every change of `version` is checked against a fresh read of the install, and the new `version` is saved only once the API confirms it. An upgrade is refused at apply when the extension is not `active`, is pinned by Skycloak support, or when `version` is no longer the latest available version because a newer one was published after the plan, and the previous `version` stays in state. An operation already in progress, for example an upgrade a previous apply started and gave up waiting for, is waited for only when it lands on `version`; otherwise it is refused. An upgrade the API refuses with a conflict succeeds only if the extension is already `active` on `version`, and an upgrade the API accepts towards another version fails the apply. " +
 					"A custom extension's `available_version` becomes the version you publish last. For platform extensions, `installed_version` and `available_version` can be `unknown`, so `version` is meant for custom extensions. " +
-					"Changed `parameters` reinstall the extension, and the reinstall is refused at plan time when `version` is not the latest available version. When `parameters` are not known until apply, the version is checked only after the install. A changed `cluster_id` or `extension_id` is a different install, so it is checked only after the install, as on create. " +
+					"Changed `parameters` or `parameters_wo_version` reinstall the extension, and the reinstall is refused at plan time when `version` is not the latest available version. When `parameters` are not known until apply, the version is checked only after the install. A changed `cluster_id` or `extension_id` is a different install, so it is checked only after the install, as on create. " +
 					"On create with `wait_for = \"active\"`, the apply fails if the installed version is not this one. With `wait_for = \"none\"` the installed version is not known yet, so the apply fails only if the API reports a different `available_version`. " +
 					"A create that fails this check leaves the extension in state marked as tainted, so the next apply reinstalls it. It is not read back from the API, so it is empty after an import.",
 			},
@@ -133,7 +155,14 @@ func (r *clusterExtensionResource) Create(ctx context.Context, req resource.Crea
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	params := stringMapToMap(ctx, plan.Parameters, &resp.Diagnostics)
+	// Write-only values exist only in the configuration.
+	var paramsWO types.Map
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("parameters_wo"), &paramsWO)...)
+	source := plan.Parameters
+	if !paramsWO.IsNull() {
+		source = paramsWO
+	}
+	params := stringMapToMap(ctx, source, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -257,7 +286,9 @@ func (r *clusterExtensionResource) ModifyPlan(ctx context.Context, req resource.
 	// available version whatever version is set, so the check always applies.
 	// Parameters that are not all known yet may end up unchanged, so only known
 	// ones are compared; the version is then checked after the install.
-	reinstall := parametersKnown(plan.Parameters) && parametersKnown(state.Parameters) && !plan.Parameters.Equal(state.Parameters)
+	// A changed parameters_wo_version reinstalls too.
+	reinstall := (parametersKnown(plan.Parameters) && parametersKnown(state.Parameters) && !plan.Parameters.Equal(state.Parameters)) ||
+		(!plan.ParametersWOVersion.IsUnknown() && !plan.ParametersWOVersion.Equal(state.ParametersWOVersion))
 	want := plan.Version.ValueString()
 	if !reinstall && plan.Version.Equal(state.Version) {
 		return
