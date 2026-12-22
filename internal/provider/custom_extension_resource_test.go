@@ -793,6 +793,30 @@ func concurrentPublish(a *fakeExtensionAPI) {
 	a.status, a.message = "ready", ""
 }
 
+// TestCustomExtensionUpdateSupersededBySameJarFails publishes the same
+// version, with the same size and file name, while an update waits for its
+// scan. Only the version history tells the two publishes apart.
+func TestCustomExtensionUpdateSupersededBySameJarFails(t *testing.T) {
+	shortExtensionScanPoll(t)
+	jar, sum := extensionJar(t, "jar")
+	jar2, sum2 := extensionJar(t, "jar2")
+	api := &fakeExtensionAPI{version: "1.0.0", status: "ready", script: []string{"scanning"}}
+	api.onGet = func(a *fakeExtensionAPI) {
+		a.write(a.version, true) // the same version again, archiving the active one
+		a.status, a.message = "ready", ""
+	}
+	srv := api.server(t)
+	defer srv.Close()
+
+	got, resp := runExtensionUpdate(t, srv.URL, extensionState(jar, sum, "1.0.0", "scan"), extensionPlan(jar2, sum2, "1.1.0", "scan"))
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "replaced by another publish") {
+		t.Fatalf("expected the apply to fail when the same JAR is published again, got %v", resp.Diagnostics)
+	}
+	if got.Version.ValueString() != "1.0.0" || got.ContentSHA256.ValueString() != sum {
+		t.Errorf("the previous version and hash must stay in state so the next plan publishes again: %+v", got)
+	}
+}
+
 func TestCustomExtensionCreateSupersededScanFails(t *testing.T) {
 	shortExtensionScanPoll(t)
 	jar, sum := extensionJar(t, "jar")

@@ -33,7 +33,10 @@ func scanExtensionJSON(status, message string) string {
 // scanWritten is what the API returned for the upload a wait follows: the JAR
 // scanExtensionJSON describes.
 func scanWritten() *ExtensionInfo {
-	return &ExtensionInfo{ID: extUID, Version: "1.2.0", FileSizeBytes: 10, OriginalJarName: "a.jar", ScanStatus: "scanning"}
+	return &ExtensionInfo{
+		ID: extUID, Version: "1.2.0", FileSizeBytes: 10, OriginalJarName: "a.jar", ScanStatus: "scanning",
+		PreviousVersions: []ExtensionVersion{{"1.0.0", "2026-01-01T00:00:00Z"}, {"1.1.0", "2026-02-01T00:00:00Z"}},
+	}
 }
 
 // scanCtx bounds a wait, so a wait that never ends fails the test in seconds
@@ -263,6 +266,16 @@ func TestWaitForExtensionScanSupersededByAnotherPublish(t *testing.T) {
 		"another version":                strings.Replace(scanExtensionJSON("ready", ""), `"version":"1.2.0"`, `"version":"1.3.0"`, 1),
 		"the same version, another size": strings.Replace(scanExtensionJSON("ready", ""), `"file_size_bytes":10`, `"file_size_bytes":11`, 1),
 		"the same version, another name": strings.Replace(scanExtensionJSON("ready", ""), `"original_jar_name":"a.jar"`, `"original_jar_name":"b.jar"`, 1),
+		// The same version, size and name published again: the earlier 1.2.0
+		// is archived, so the history grows by one.
+		"the same JAR published again": strings.Replace(scanExtensionJSON("ready", ""),
+			`{"version":"1.1.0","created_at":"2026-02-01T00:00:00Z"}]`,
+			`{"version":"1.1.0","created_at":"2026-02-01T00:00:00Z"},{"version":"1.2.0","created_at":"2026-03-02T00:00:00Z"}]`, 1),
+		// As above, with a history capped at its length: the oldest entry
+		// drops out and the newest one changes.
+		"the same JAR published again, history capped": strings.Replace(scanExtensionJSON("ready", ""),
+			`[{"version":"1.0.0","created_at":"2026-01-01T00:00:00Z"},{"version":"1.1.0","created_at":"2026-02-01T00:00:00Z"}]`,
+			`[{"version":"1.1.0","created_at":"2026-02-01T00:00:00Z"},{"version":"1.2.0","created_at":"2026-03-02T00:00:00Z"}]`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			shortScanPoll(t)

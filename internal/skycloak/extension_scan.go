@@ -91,10 +91,26 @@ func (c *Client) WaitForExtensionScan(ctx context.Context, written *ExtensionInf
 // compares equal and only narrows the check. The size and file name are
 // compared only when the write response carried them, so a response that
 // leaves them out cannot fail every wait.
+//
+// Every publish archives the active version into previous_versions, so the
+// history tells a later publish apart even when it has the same version, size
+// and file name: the list grows by one, or, if the API caps its length, its
+// newest entry changes.
 func sameExtensionJar(written, read *ExtensionInfo) bool {
 	return read.Version == written.Version &&
 		(written.FileSizeBytes == 0 || read.FileSizeBytes == written.FileSizeBytes) &&
-		(written.OriginalJarName == "" || read.OriginalJarName == written.OriginalJarName)
+		(written.OriginalJarName == "" || read.OriginalJarName == written.OriginalJarName) &&
+		len(read.PreviousVersions) == len(written.PreviousVersions) &&
+		newestPrevious(read) == newestPrevious(written)
+}
+
+// newestPrevious is the most recently archived version, or the zero value when
+// none was archived. The API lists previous versions oldest first.
+func newestPrevious(e *ExtensionInfo) ExtensionVersion {
+	if len(e.PreviousVersions) == 0 {
+		return ExtensionVersion{}
+	}
+	return e.PreviousVersions[len(e.PreviousVersions)-1]
 }
 
 func scanTimeoutError(ctx context.Context, extensionID, lastStatus string, readErr error) error {
