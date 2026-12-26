@@ -19,7 +19,7 @@ jobs:
   release-scripts:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Test the release scripts
         run: bash scripts/release/resolve-spec-ref_test.sh
       - name: Test the release line scripts
@@ -31,14 +31,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.5"
           cache: true
       # Plan-level unit tests drive the provider through the Terraform CLI
       # against a fake API (resource.UnitTest), so they need the binary.
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_wrapper: false
       - name: Verify modules tidy
@@ -49,14 +49,27 @@ jobs:
         run: go vet ./...
       - name: Unit tests
         run: go test ./... -timeout 120s
+      # The acceptance tests against an in-memory API, so every pull request
+      # runs them without credentials. -v names each test and its result, and a
+      # skipped test fails the step.
+      - name: Acceptance tests (in-memory API)
+        env:
+          SKYCLOAK_ACCEPTANCE_FAKE: "1"
+        shell: bash
+        run: |
+          go test ./internal/provider -run '^TestAcc' -v -count=1 -timeout 10m | tee "$RUNNER_TEMP/acceptance.log"
+          if grep -e '--- SKIP' "$RUNNER_TEMP/acceptance.log"; then
+            echo "::error::Every acceptance test must run against the in-memory API."
+            exit 1
+          fi
       - name: Build
         run: go build ./...
 
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.5"
       - name: golangci-lint
@@ -65,8 +78,8 @@ jobs:
   generate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.5"
       - name: Check the generated API client and version constant are in sync with openapi.yaml
@@ -77,11 +90,11 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.5"
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_wrapper: false
       - name: Check generated docs are up to date
@@ -96,11 +109,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.5"
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_wrapper: false
       # The acceptance suite self-skips without an API key, and an empty endpoint

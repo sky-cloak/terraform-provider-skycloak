@@ -4,7 +4,9 @@ name: sync-watch
 # waits forever, and with it withdrawn nothing merges. When `test` fails on the
 # bot's sync PR, assign a maintainer once and say what failed.
 on:
-  workflow_run:
+  # The job checks out and runs nothing from the triggering run, and acts only
+  # on runs from this repository.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [test]
     types: [completed]
     branches: [chore/openapi-sync-main, chore/openapi-sync-release-0.x]
