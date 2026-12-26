@@ -220,6 +220,7 @@ func firstNonEmpty(vals ...string) string {
 func platformResources() []func() resource.Resource {
 	return []func() resource.Resource{
 		NewProjectResource,
+		NewProjectAppResource,
 		NewWorkspaceAPIKeyResource,
 		NewWorkspaceMemberResource,
 	}
@@ -228,10 +229,11 @@ func platformResources() []func() resource.Resource {
 func platformDataSources() []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewProjectDataSource,
+		NewProjectAppDataSource,
 		NewWorkspaceAPIKeyDataSource,
 	}
 }
 
 func (p *skycloakProvider) EphemeralResources(_ context.Context) []func() ephemeral.EphemeralResource {
-	return []func() ephemeral.EphemeralResource{NewWorkspaceAPIKeyEphemeralResource}
+	return []func() ephemeral.EphemeralResource{NewProjectAppEphemeralResource, NewWorkspaceAPIKeyEphemeralResource}
 }
