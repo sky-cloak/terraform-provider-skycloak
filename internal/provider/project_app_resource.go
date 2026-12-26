@@ -330,8 +330,8 @@ func (r *projectAppResource) Delete(ctx context.Context, req resource.DeleteRequ
 
 func (r *projectAppResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	projectID, appID, ok := strings.Cut(req.ID, "/")
-	if !ok || projectID == "" || appID == "" || strings.Contains(appID, "/") {
-		resp.Diagnostics.AddError("Invalid import ID", "expected the project ID and the app ID, as project_id/app_id")
+	if !ok || !uuidPattern.MatchString(projectID) || !uuidPattern.MatchString(appID) {
+		resp.Diagnostics.AddError("Invalid import ID", "expected the project ID and the app ID (UUIDs in lower case), as project_id/app_id")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("project_id"), projectID)...)

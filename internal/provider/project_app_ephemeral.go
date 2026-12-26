@@ -53,7 +53,9 @@ func (r *projectAppEphemeral) Schema(_ context.Context, _ ephemeral.SchemaReques
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A confidential app of a Skycloak Platform project that lives for one Terraform run. Opening it " +
 			"registers an app and gives its client secret to the configuration; the secret is never written to the plan or " +
-			"the state. The app is deleted when the run closes it. To keep an app, manage it with the `skycloak_project_app` resource.",
+			"the state. The app is deleted when the run closes it. " +
+			"Terraform can open it during plan as well as apply, so each can register and delete an app, each with a different secret. " +
+			"To keep an app, manage it with the `skycloak_project_app` resource.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true, MarkdownDescription: "App ID (UUID)."},
 			"project_id": schema.StringAttribute{

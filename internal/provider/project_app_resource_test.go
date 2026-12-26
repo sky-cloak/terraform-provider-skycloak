@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,10 @@ type fakeAppAPI struct {
 	grants      []string
 	par         bool
 	backchannel string
+	postLogout  []string
+	resources   []string
+	dpop        bool
+	sidRequired bool
 	deletes     int
 	creates     int
 }
@@ -59,6 +64,8 @@ func (f *fakeAppAPI) app() map[string]any {
 		"id": projectAppTestID, "projectId": projectTestID, "name": f.name, "clientId": "cid_1",
 		"clientType": f.clientType, "grantTypes": f.grantList(), "redirectUris": f.redirects,
 		"requirePar": f.par, "createdAt": "2026-12-01T10:00:00Z",
+		"postLogoutRedirectUris": f.postLogout, "allowedResources": f.resources,
+		"requireDpop": f.dpop, "backchannelLogoutSessionRequired": f.sidRequired,
 	}
 	if f.backchannel != "" {
 		out["backchannelLogoutUri"] = f.backchannel
@@ -96,6 +103,10 @@ func (f *fakeAppAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.par, _ = in["requirePar"].(bool)
 		f.backchannel, _ = in["backchannelLogoutUri"].(string)
+		f.postLogout = uris(in["postLogoutRedirectUris"])
+		f.resources = uris(in["allowedResources"])
+		f.dpop, _ = in["requireDpop"].(bool)
+		f.sidRequired, _ = in["backchannelLogoutSessionRequired"].(bool)
 		body := f.app()
 		if f.clientType == "confidential" {
 			body["clientSecret"] = fmt.Sprintf("secret-%d", f.creates)
@@ -117,6 +128,18 @@ func (f *fakeAppAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := in["backchannelLogoutUri"]; ok {
 			f.backchannel, _ = v.(string)
+		}
+		if v, ok := in["postLogoutRedirectUris"]; ok {
+			f.postLogout = uris(v)
+		}
+		if v, ok := in["allowedResources"]; ok {
+			f.resources = uris(v)
+		}
+		if v, ok := in["requireDpop"].(bool); ok {
+			f.dpop = v
+		}
+		if v, ok := in["backchannelLogoutSessionRequired"].(bool); ok {
+			f.sidRequired = v
 		}
 		_ = json.NewEncoder(w).Encode(f.app())
 	case http.MethodDelete:
@@ -222,6 +245,58 @@ func TestProjectAppCreateSendsNothingWhenASetDoesNotConvert(t *testing.T) {
 	r.Create(context.Background(), resource.CreateRequest{Plan: plan}, &resp)
 	if !resp.Diagnostics.HasError() || api.creates != 0 {
 		t.Errorf("creates = %d, diagnostics = %v", api.creates, resp.Diagnostics)
+	}
+}
+
+// Only one flag is on in each case, so a swapped or dropped field shows.
+func TestProjectAppSendsEveryOptionalField(t *testing.T) {
+	ctx := context.Background()
+	sch := projectAppSchema(t)
+	set := func(v string) tftypes.Value {
+		return tftypes.NewValue(tftypes.Set{ElementType: tftypes.String},
+			[]tftypes.Value{tftypes.NewValue(tftypes.String, v)})
+	}
+	const postLogout, apiResource = "https://app.example.com/bye", "https://api.example.com"
+
+	for _, flag := range []string{"require_par", "require_dpop", "backchannel_logout_session_required"} {
+		base := projectAppValue(sch, "Web", "public")
+		vals := map[string]tftypes.Value{}
+		if err := base.As(&vals); err != nil {
+			t.Fatal(err)
+		}
+		vals["post_logout_redirect_uris"] = set(postLogout)
+		vals["allowed_resources"] = set(apiResource)
+		vals[flag] = tftypes.NewValue(tftypes.Bool, true)
+		plan := tfsdk.Plan{Schema: sch.Schema, Raw: tftypes.NewValue(base.Type(), vals)}
+		check := func(op string, api *fakeAppAPI) {
+			t.Helper()
+			if !slices.Equal(api.postLogout, []string{postLogout}) || !slices.Equal(api.resources, []string{apiResource}) {
+				t.Errorf("%s with %s: post logout = %v, resources = %v", op, flag, api.postLogout, api.resources)
+			}
+			if api.par != (flag == "require_par") || api.dpop != (flag == "require_dpop") ||
+				api.sidRequired != (flag == "backchannel_logout_session_required") {
+				t.Errorf("%s with %s: par = %v, dpop = %v, sid required = %v", op, flag, api.par, api.dpop, api.sidRequired)
+			}
+		}
+
+		created := &fakeAppAPI{}
+		r := &projectAppResource{client: projectAppTestClient(t, created)}
+		cresp := resource.CreateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: tftypes.NewValue(base.Type(), nil)}}
+		r.Create(ctx, resource.CreateRequest{Plan: plan}, &cresp)
+		if cresp.Diagnostics.HasError() {
+			t.Fatalf("create: %v", cresp.Diagnostics)
+		}
+		check("create", created)
+
+		updated := &fakeAppAPI{exists: true, clientType: "public", name: "Web"}
+		r = &projectAppResource{client: projectAppTestClient(t, updated)}
+		state := tfsdk.State{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", "public")}
+		uresp := resource.UpdateResponse{State: state}
+		r.Update(ctx, resource.UpdateRequest{Plan: plan, State: state}, &uresp)
+		if uresp.Diagnostics.HasError() {
+			t.Fatalf("update: %v", uresp.Diagnostics)
+		}
+		check("update", updated)
 	}
 }
 
@@ -346,7 +421,7 @@ func TestProjectAppUpdateSendsChangesAndRemovesBackchannel(t *testing.T) {
 }
 
 func TestProjectAppDeleteIgnoresAMissingApp(t *testing.T) {
-	api := &fakeAppAPI{exists: true, clientType: "public"}
+	api := &fakeAppAPI{exists: false, clientType: "public"}
 	r := &projectAppResource{client: projectAppTestClient(t, api)}
 	sch := projectAppSchema(t)
 	state := tfsdk.State{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", "public")}
@@ -370,7 +445,8 @@ func TestProjectAppImportTakesProjectAndAppID(t *testing.T) {
 		t.Errorf("model = %+v, diagnostics = %v", m, resp.Diagnostics)
 	}
 
-	for _, bad := range []string{"", projectAppTestID, "/" + projectAppTestID, projectTestID + "/", "a/b/c"} {
+	for _, bad := range []string{"", projectAppTestID, "/" + projectAppTestID, projectTestID + "/", "a/b/c",
+		"web/" + projectAppTestID, projectTestID + "/web", projectTestID + "/" + projectAppTestID + "/x"} {
 		bresp := resource.ImportStateResponse{State: empty}
 		r.ImportState(context.Background(), resource.ImportStateRequest{ID: bad}, &bresp)
 		if !bresp.Diagnostics.HasError() {
