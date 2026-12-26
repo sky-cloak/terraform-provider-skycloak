@@ -28,8 +28,8 @@ func TestWorkspaceAPIKeyEphemeralSchema(t *testing.T) {
 
 func TestProviderServesAPIKeyEphemeralResource(t *testing.T) {
 	p := &skycloakProvider{}
-	if got := len(p.EphemeralResources(context.Background())); got != 1 {
-		t.Fatalf("ephemeral resources = %d, want 1", got)
+	if got := len(p.EphemeralResources(context.Background())); got != 2 {
+		t.Fatalf("ephemeral resources = %d, want 2", got)
 	}
 }
 
