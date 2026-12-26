@@ -39,6 +39,9 @@ func testAccClusterID(t *testing.T) string {
 	if id == "" {
 		t.Skip("SKYCLOAK_ACCEPTANCE_CLUSTER_ID not set; skipping cluster-scoped acceptance test")
 	}
+	if activeFakeAPI != nil {
+		t.Cleanup(activeFakeAPI.reset)
+	}
 	return id
 }
 
