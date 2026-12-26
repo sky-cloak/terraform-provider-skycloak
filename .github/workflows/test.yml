@@ -49,6 +49,19 @@ jobs:
         run: go vet ./...
       - name: Unit tests
         run: go test ./... -timeout 120s
+      # The acceptance tests against an in-memory API, so every pull request
+      # runs them without credentials. -v names each test and its result, and a
+      # skipped test fails the step.
+      - name: Acceptance tests (in-memory API)
+        env:
+          SKYCLOAK_ACCEPTANCE_FAKE: "1"
+        shell: bash
+        run: |
+          go test ./internal/provider -run '^TestAcc' -v -count=1 -timeout 10m | tee "$RUNNER_TEMP/acceptance.log"
+          if grep -e '--- SKIP' "$RUNNER_TEMP/acceptance.log"; then
+            echo "::error::Every acceptance test must run against the in-memory API."
+            exit 1
+          fi
       - name: Build
         run: go build ./...
 

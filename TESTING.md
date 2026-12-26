@@ -21,12 +21,17 @@ Every PR that adds or changes behavior MUST include, in the same PR:
 | Layer | What | Command | Gate |
 |---|---|---|---|
 | Unit | Provider schema/metadata, client (httptest) | `make test` | CI on every push/PR |
+| Acceptance (in-memory API) | The acceptance tests against a stand-in for the API | `SKYCLOAK_ACCEPTANCE_FAKE=1 go test ./internal/provider -run '^TestAcc' -v` | CI on every push/PR |
 | Lint | govet, staticcheck, revive, … | `make lint` | CI |
 | Tidy | `go.mod`/`go.sum` tidy & committed | `go mod tidy && git diff --exit-code` | CI |
 | Docs | Generated docs match schema/examples | `make docs && git diff --exit-code` | CI |
 | Acceptance | Real CRUD against a dev workspace | `make testacc` | manual / scheduled (`workflow_dispatch`) with `SKYCLOAK_API_KEY` |
 
 Acceptance tests create real clusters — run them against a **disposable dev workspace** only. They self-skip unless both `TF_ACC=1` and `SKYCLOAK_API_KEY` are set. Add sweepers before enabling them on a schedule.
+
+### Acceptance tests against the in-memory API
+
+With `SKYCLOAK_ACCEPTANCE_FAKE=1` the acceptance tests run against the in-memory API in `internal/provider/fake_api_test.go`. It sets every acceptance variable itself, so it needs no credentials and never reaches a real workspace. A new acceptance test must pass there too, so add the routes it needs; a skip fails the check. A passing run shows how the provider behaves against that stand-in, not against the real API, which the dev workspace runs still cover.
 
 ### Acceptance environment
 
