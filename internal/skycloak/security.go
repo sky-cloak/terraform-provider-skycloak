@@ -33,9 +33,18 @@ type IPPathRule struct {
 	AllowedCIDRs []string
 }
 
-// IPAccessControl holds per-path IP allow rules.
+// IPAccessControl holds per-path IP allow rules, the stored deny list and the
+// switch that turns both on.
 type IPAccessControl struct {
+	// Enabled is always set when read. On update a nil value keeps the stored
+	// switch; the API reads an absent value as off, so the stored value is sent
+	// explicitly rather than left out.
+	Enabled   *bool
 	PathRules []IPPathRule
+	// DenyIPsOrCIDRs is the list blocked on every path. On update a nil value
+	// keeps the stored list; a non-nil value replaces it, and an empty one
+	// clears it.
+	DenyIPsOrCIDRs []string
 }
 
 // EndpointLimit caps requests-per-minute on a path.
@@ -53,6 +62,24 @@ type RateLimiting struct {
 	// disabled explicitly.
 	PerIPRPM       *int64
 	EndpointLimits []EndpointLimit
+
+	// TrustedIPsOrCIDRs is nil when the list is not managed: the stored list is
+	// then left as it is. An empty slice clears it.
+	TrustedIPsOrCIDRs []string
+
+	// LoginProtection is nil when the block is not managed: the stored setting
+	// is then left as it is.
+	LoginProtection *LoginProtection
+}
+
+// LoginProtection holds the per-client-IP limits on the sign-in forms and the
+// authorization endpoint. A nil limit leaves the server default in place.
+type LoginProtection struct {
+	Enabled          bool
+	FormRPM          *int64
+	AuthorizationRPM *int64
+	// ExcludedRealms is nil when unset; an empty slice clears the list.
+	ExcludedRealms []string
 }
 
 // WAFCategories toggles OWASP CRS rule categories (used when preset is custom).
@@ -73,8 +100,19 @@ type WAFCategories struct {
 
 // WAFRuleExclusion disables specific CRS rules, optionally scoped to paths.
 type WAFRuleExclusion struct {
-	RuleIDs []string
-	Paths   []string
+	RuleIDs   []string
+	Paths     []string
+	MatchType string
+}
+
+// WAFTargetExclusion removes CRS rules from one named parameter, cookie or
+// header, optionally scoped to paths.
+type WAFTargetExclusion struct {
+	RuleIDs   []string
+	Target    string
+	Name      string
+	Paths     []string
+	MatchType string
 }
 
 // WAF configures the web application firewall.
@@ -85,7 +123,10 @@ type WAF struct {
 	ParanoiaLevel  int64
 	Categories     *WAFCategories
 	ExclusionPaths []string
-	RuleExclusions []WAFRuleExclusion
+	// ExclusionPathMatchType is "prefix" or "pattern"; empty means prefix.
+	ExclusionPathMatchType string
+	RuleExclusions         []WAFRuleExclusion
+	TargetExclusions       []WAFTargetExclusion
 }
 
 // GeoBlocking restricts access by country.
@@ -123,7 +164,8 @@ func derefSlice(p *[]string) []string {
 func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 	out := &ClusterSecurity{}
 	if c.IpAccessControl != nil {
-		ipc := &IPAccessControl{}
+		enabled := c.IpAccessControl.Enabled != nil && *c.IpAccessControl.Enabled
+		ipc := &IPAccessControl{Enabled: &enabled, DenyIPsOrCIDRs: derefSlice(c.IpAccessControl.DenyIpsOrCidrs)}
 		for _, r := range c.IpAccessControl.PathRules {
 			ipc.PathRules = append(ipc.PathRules, IPPathRule{
 				Path: r.Path, Description: strDerefPtr(r.Description),
@@ -143,6 +185,19 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 				rl.EndpointLimits = append(rl.EndpointLimits, EndpointLimit{Path: e.Path, RPM: int64(e.Rpm), Scope: endpointScopeFromAPI(e.Scope)})
 			}
 		}
+		rl.TrustedIPsOrCIDRs = derefSlice(c.RateLimiting.TrustedIpsOrCidrs)
+		if lp := c.RateLimiting.LoginProtection; lp != nil {
+			lpOut := &LoginProtection{Enabled: lp.Enabled, ExcludedRealms: derefSlice(lp.ExcludedRealms)}
+			if lp.FormRpm != nil {
+				v := int64(*lp.FormRpm)
+				lpOut.FormRPM = &v
+			}
+			if lp.AuthorizationRpm != nil {
+				v := int64(*lp.AuthorizationRpm)
+				lpOut.AuthorizationRPM = &v
+			}
+			rl.LoginProtection = lpOut
+		}
 		out.RateLimiting = rl
 	}
 	if c.Waf != nil {
@@ -157,9 +212,18 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 		}
 		if ex := c.Waf.Exclusions; ex != nil {
 			w.ExclusionPaths = derefSlice(ex.Paths)
+			w.ExclusionPathMatchType = matchTypeString(ex.PathMatchType)
 			if ex.Rules != nil {
 				for _, re := range *ex.Rules {
-					w.RuleExclusions = append(w.RuleExclusions, WAFRuleExclusion{RuleIDs: re.RuleIds, Paths: derefSlice(re.Paths)})
+					w.RuleExclusions = append(w.RuleExclusions, WAFRuleExclusion{RuleIDs: re.RuleIds, Paths: derefSlice(re.Paths), MatchType: matchTypeString(re.MatchType)})
+				}
+			}
+			if ex.Targets != nil {
+				for _, te := range *ex.Targets {
+					w.TargetExclusions = append(w.TargetExclusions, WAFTargetExclusion{
+						RuleIDs: te.RuleIds, Target: string(te.Target), Name: te.Name,
+						Paths: derefSlice(te.Paths), MatchType: matchTypeString(te.MatchType),
+					})
 				}
 			}
 		}
@@ -182,10 +246,17 @@ func securityFromAPI(c *apiclient.ClusterSecurityConfig) *ClusterSecurity {
 
 // applyToAPI overlays the managed sections onto an existing API config,
 // leaving any field this facade does not manage (e.g. captcha) untouched.
-func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
-	if s.IPAccessControl != nil {
-		rules := make([]apiclient.IPPathRule, 0, len(s.IPAccessControl.PathRules))
-		for _, r := range s.IPAccessControl.PathRules {
+//
+// stored is the IP access control section as it was before the update; its
+// switch and deny list carry over when the desired state does not set them.
+func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig, stored *apiclient.IPAccessControlConfig) {
+	if s.IPAccessControl != nil || stored != nil {
+		desired := s.IPAccessControl
+		if desired == nil {
+			desired = &IPAccessControl{}
+		}
+		rules := make([]apiclient.IPPathRule, 0, len(desired.PathRules))
+		for _, r := range desired.PathRules {
 			rule := apiclient.IPPathRule{Path: r.Path}
 			rule.Description = strPtr(r.Description)
 			if len(r.AllowedIPs) > 0 {
@@ -198,7 +269,23 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 			}
 			rules = append(rules, rule)
 		}
-		c.IpAccessControl = &apiclient.IPAccessControlConfig{PathRules: rules}
+		ip := &apiclient.IPAccessControlConfig{PathRules: rules}
+		enabled := stored != nil && stored.Enabled != nil && *stored.Enabled
+		switch {
+		case desired.Enabled != nil:
+			enabled = *desired.Enabled
+		case len(desired.PathRules) > 0:
+			// Path rules only take effect while the switch is on.
+			enabled = true
+		}
+		ip.Enabled = &enabled
+		if desired.DenyIPsOrCIDRs != nil {
+			deny := desired.DenyIPsOrCIDRs
+			ip.DenyIpsOrCidrs = &deny
+		} else if stored != nil {
+			ip.DenyIpsOrCidrs = stored.DenyIpsOrCidrs
+		}
+		c.IpAccessControl = ip
 	}
 	if s.RateLimiting != nil {
 		rl := &apiclient.RateLimitingConfig{Enabled: s.RateLimiting.Enabled}
@@ -222,6 +309,26 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 			}
 			rl.EndpointLimits = &lims
 		}
+		if s.RateLimiting.TrustedIPsOrCIDRs != nil {
+			trusted := s.RateLimiting.TrustedIPsOrCIDRs
+			rl.TrustedIpsOrCidrs = &trusted
+		}
+		if lp := s.RateLimiting.LoginProtection; lp != nil {
+			cfg := &apiclient.LoginProtectionConfig{Enabled: lp.Enabled}
+			if lp.FormRPM != nil {
+				v := int(*lp.FormRPM)
+				cfg.FormRpm = &v
+			}
+			if lp.AuthorizationRPM != nil {
+				v := int(*lp.AuthorizationRPM)
+				cfg.AuthorizationRpm = &v
+			}
+			if lp.ExcludedRealms != nil {
+				realms := lp.ExcludedRealms
+				cfg.ExcludedRealms = &realms
+			}
+			rl.LoginProtection = cfg
+		}
 		c.RateLimiting = rl
 	}
 	if s.WAF != nil {
@@ -234,26 +341,40 @@ func (s *ClusterSecurity) applyToAPI(c *apiclient.ClusterSecurityConfig) {
 				SessionFixation: cat.SessionFixation, SqlInjection: cat.SQLInjection, WebshellDetection: cat.WebshellDetection,
 			}
 		}
-		if len(s.WAF.ExclusionPaths) > 0 || len(s.WAF.RuleExclusions) > 0 {
-			ex := &apiclient.WAFExclusions{}
-			if len(s.WAF.ExclusionPaths) > 0 {
-				p := s.WAF.ExclusionPaths
-				ex.Paths = &p
-			}
-			if len(s.WAF.RuleExclusions) > 0 {
-				rules := make([]apiclient.WAFRuleExclusion, 0, len(s.WAF.RuleExclusions))
-				for _, re := range s.WAF.RuleExclusions {
-					rule := apiclient.WAFRuleExclusion{RuleIds: re.RuleIDs}
-					if len(re.Paths) > 0 {
-						p := re.Paths
-						rule.Paths = &p
-					}
-					rules = append(rules, rule)
-				}
-				ex.Rules = &rules
-			}
-			w.Exclusions = ex
+		ex := &apiclient.WAFExclusions{}
+		if len(s.WAF.ExclusionPaths) > 0 {
+			p := s.WAF.ExclusionPaths
+			ex.Paths = &p
 		}
+		ex.PathMatchType = matchTypePtr(s.WAF.ExclusionPathMatchType)
+		if len(s.WAF.RuleExclusions) > 0 {
+			rules := make([]apiclient.WAFRuleExclusion, 0, len(s.WAF.RuleExclusions))
+			for _, re := range s.WAF.RuleExclusions {
+				rule := apiclient.WAFRuleExclusion{RuleIds: re.RuleIDs, MatchType: matchTypePtr(re.MatchType)}
+				if len(re.Paths) > 0 {
+					p := re.Paths
+					rule.Paths = &p
+				}
+				rules = append(rules, rule)
+			}
+			ex.Rules = &rules
+		}
+		// The list is always sent: an empty list clears stored target
+		// exclusions, while leaving it out would keep them.
+		targets := make([]apiclient.WAFTargetExclusion, 0, len(s.WAF.TargetExclusions))
+		for _, te := range s.WAF.TargetExclusions {
+			t := apiclient.WAFTargetExclusion{
+				RuleIds: te.RuleIDs, Target: apiclient.WAFExclusionTarget(te.Target), Name: te.Name,
+				MatchType: matchTypePtr(te.MatchType),
+			}
+			if len(te.Paths) > 0 {
+				p := te.Paths
+				t.Paths = &p
+			}
+			targets = append(targets, t)
+		}
+		ex.Targets = &targets
+		w.Exclusions = ex
 		c.Waf = w
 	}
 	if s.GeoBlocking != nil {
@@ -308,11 +429,12 @@ func (c *Client) UpdateClusterSecurity(ctx context.Context, clusterID string, se
 	// Clear the sections this facade manages, then re-apply from the desired
 	// state. CAPTCHA is cleared only when managed (sec.CAPTCHA set); otherwise
 	// the server value is preserved.
+	stored := body.IpAccessControl
 	body.IpAccessControl, body.RateLimiting, body.Waf, body.GeoBlocking, body.BotManagement = nil, nil, nil, nil, nil
 	if sec.CAPTCHA != nil {
 		body.Captcha = nil
 	}
-	sec.applyToAPI(&body)
+	sec.applyToAPI(&body, stored)
 
 	resp, err := c.gen.UpdateClusterSecurityWithResponse(ctx, cid(clusterID), &apiclient.UpdateClusterSecurityParams{APIVersion: c.ver()}, apiclient.UpdateClusterSecurityJSONRequestBody(body))
 	if err != nil {
@@ -331,4 +453,19 @@ func endpointScopeFromAPI(s *apiclient.EndpointRateLimitScope) string {
 		return string(apiclient.PerIp)
 	}
 	return string(*s)
+}
+
+func matchTypeString(m *apiclient.WAFPathMatchType) string {
+	if m == nil || *m == "" {
+		return "prefix"
+	}
+	return string(*m)
+}
+
+func matchTypePtr(s string) *apiclient.WAFPathMatchType {
+	if s == "" {
+		return nil
+	}
+	m := apiclient.WAFPathMatchType(s)
+	return &m
 }

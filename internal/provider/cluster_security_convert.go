@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"net/netip"
+	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -14,8 +16,16 @@ import (
 func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag.Diagnostics) *skycloak.ClusterSecurity {
 	sec := &skycloak.ClusterSecurity{}
 
-	if len(m.IPAccessControl) > 0 {
-		ipc := &skycloak.IPAccessControl{}
+	{
+		// The deny list is always sent: a removed attribute sends [].
+		ipc := &skycloak.IPAccessControl{DenyIPsOrCIDRs: []string{}}
+		if !m.DenyIPsOrCIDRs.IsNull() && !m.DenyIPsOrCIDRs.IsUnknown() {
+			diags.Append(m.DenyIPsOrCIDRs.ElementsAs(ctx, &ipc.DenyIPsOrCIDRs, false)...)
+		}
+		if !m.IPAccessControlEnabled.IsNull() && !m.IPAccessControlEnabled.IsUnknown() {
+			enabled := m.IPAccessControlEnabled.ValueBool()
+			ipc.Enabled = &enabled
+		}
 		for _, r := range m.IPAccessControl {
 			ipc.PathRules = append(ipc.PathRules, skycloak.IPPathRule{
 				Path: r.Path.ValueString(), Description: r.Description.ValueString(),
@@ -34,13 +44,34 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, skycloak.EndpointLimit{Path: e.Path.ValueString(), RPM: e.RPM.ValueInt64(), Scope: e.Scope.ValueString()})
 		}
+		if !rl.TrustedIPsOrCIDRs.IsNull() && !rl.TrustedIPsOrCIDRs.IsUnknown() {
+			out.TrustedIPsOrCIDRs = []string{}
+			diags.Append(rl.TrustedIPsOrCIDRs.ElementsAs(ctx, &out.TrustedIPsOrCIDRs, false)...)
+		}
+		if lp := rl.LoginProtection; lp != nil {
+			cfg := &skycloak.LoginProtection{Enabled: lp.Enabled.ValueBool()}
+			if !lp.FormRPM.IsNull() && !lp.FormRPM.IsUnknown() {
+				v := lp.FormRPM.ValueInt64()
+				cfg.FormRPM = &v
+			}
+			if !lp.AuthorizationRPM.IsNull() && !lp.AuthorizationRPM.IsUnknown() {
+				v := lp.AuthorizationRPM.ValueInt64()
+				cfg.AuthorizationRPM = &v
+			}
+			if !lp.ExcludedRealms.IsNull() && !lp.ExcludedRealms.IsUnknown() {
+				cfg.ExcludedRealms = []string{}
+				diags.Append(lp.ExcludedRealms.ElementsAs(ctx, &cfg.ExcludedRealms, false)...)
+			}
+			out.LoginProtection = cfg
+		}
 		sec.RateLimiting = out
 	}
 
 	if w := m.WAF; w != nil {
 		out := &skycloak.WAF{
 			Enabled: w.Enabled.ValueBool(), Mode: w.Mode.ValueString(), Preset: w.Preset.ValueString(), ParanoiaLevel: w.ParanoiaLevel.ValueInt64(),
-			ExclusionPaths: stringListToSlice(ctx, w.ExclusionPaths, diags),
+			ExclusionPaths:         stringListToSlice(ctx, w.ExclusionPaths, diags),
+			ExclusionPathMatchType: w.ExclusionPathMatchType.ValueString(),
 		}
 		if c := w.Categories; c != nil {
 			out.Categories = &skycloak.WAFCategories{
@@ -52,7 +83,13 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 		}
 		for _, re := range w.RuleExclusions {
 			out.RuleExclusions = append(out.RuleExclusions, skycloak.WAFRuleExclusion{
-				RuleIDs: stringListToSlice(ctx, re.RuleIDs, diags), Paths: stringListToSlice(ctx, re.Paths, diags),
+				RuleIDs: stringListToSlice(ctx, re.RuleIDs, diags), Paths: stringListToSlice(ctx, re.Paths, diags), MatchType: re.MatchType.ValueString(),
+			})
+		}
+		for _, te := range w.TargetExclusions {
+			out.TargetExclusions = append(out.TargetExclusions, skycloak.WAFTargetExclusion{
+				RuleIDs: stringListToSlice(ctx, te.RuleIDs, diags), Target: te.Target.ValueString(), Name: te.Name.ValueString(),
+				Paths: stringListToSlice(ctx, te.Paths, diags), MatchType: te.MatchType.ValueString(),
 			})
 		}
 		sec.WAF = out
@@ -78,11 +115,72 @@ func securityFromModel(ctx context.Context, m *clusterSecurityModel, diags *diag
 	return sec
 }
 
+func denyPrefix(entry string) netip.Prefix {
+	addr, bits, isCIDR, err := parseIPOrCIDR(entry)
+	if err != nil {
+		return netip.Prefix{}
+	}
+	if !isCIDR {
+		bits = addr.BitLen()
+	}
+	return netip.PrefixFrom(addr, bits).Masked()
+}
+
+// Terraform compares set elements as strings. Reserve exact matches first,
+// then use each remaining planned spelling at most once.
+func denyListSpellings(entries []string, prior types.Set) []string {
+	if prior.IsNull() || prior.IsUnknown() {
+		return entries
+	}
+	returned := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		returned[entry] = true
+	}
+	exact := make(map[string]bool)
+	byPrefix := make(map[netip.Prefix][]string)
+	for _, elem := range prior.Elements() {
+		entry := elem.(types.String).ValueString()
+		if returned[entry] {
+			exact[entry] = true
+		} else if prefix := denyPrefix(entry); prefix.IsValid() {
+			byPrefix[prefix] = append(byPrefix[prefix], entry)
+		}
+	}
+	result := slices.Clone(entries)
+	for i, entry := range result {
+		if exact[entry] {
+			continue
+		}
+		prefix := denyPrefix(entry)
+		if matches := byPrefix[prefix]; len(matches) > 0 {
+			result[i] = matches[0]
+			byPrefix[prefix] = matches[1:]
+		}
+	}
+	return result
+}
+
 // applySecurityToModel copies the facade state back into the Terraform model.
 func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m *clusterSecurityModel, diags *diag.Diagnostics) {
 	m.ID = types.StringValue(m.ClusterID.ValueString() + "/security")
 
 	m.IPAccessControl = nil
+	m.IPAccessControlEnabled = types.BoolValue(sec.IPAccessControl != nil && sec.IPAccessControl.Enabled != nil && *sec.IPAccessControl.Enabled)
+	var deny []string
+	if sec.IPAccessControl != nil {
+		deny = sec.IPAccessControl.DenyIPsOrCIDRs
+	}
+	switch {
+	case len(deny) > 0:
+		v, d := types.SetValueFrom(ctx, types.StringType, denyListSpellings(deny, m.DenyIPsOrCIDRs))
+		diags.Append(d...)
+		m.DenyIPsOrCIDRs = v
+	case !m.DenyIPsOrCIDRs.IsNull() && !m.DenyIPsOrCIDRs.IsUnknown() && len(m.DenyIPsOrCIDRs.Elements()) == 0:
+		// An empty set in the configuration stays an empty set rather than null.
+		m.DenyIPsOrCIDRs = types.SetValueMust(types.StringType, []attr.Value{})
+	default:
+		m.DenyIPsOrCIDRs = types.SetNull(types.StringType)
+	}
 	if sec.IPAccessControl != nil {
 		for _, r := range sec.IPAccessControl.PathRules {
 			m.IPAccessControl = append(m.IPAccessControl, ipPathRuleModel{
@@ -98,6 +196,8 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		for _, e := range rl.EndpointLimits {
 			out.EndpointLimits = append(out.EndpointLimits, endpointLimitModel{Path: types.StringValue(e.Path), RPM: types.Int64Value(e.RPM), Scope: types.StringValue(e.Scope)})
 		}
+		out.TrustedIPsOrCIDRs = trustedIPsToModel(ctx, rl.TrustedIPsOrCIDRs, diags)
+		out.LoginProtection = loginProtectionToModel(ctx, rl.LoginProtection, prior, diags)
 		m.RateLimiting = out
 	} else {
 		m.RateLimiting = nil
@@ -106,7 +206,8 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 	if w := sec.WAF; w != nil {
 		out := &wafModel{
 			Enabled: types.BoolValue(w.Enabled), Mode: types.StringValue(w.Mode), Preset: types.StringValue(w.Preset), ParanoiaLevel: types.Int64Value(w.ParanoiaLevel),
-			ExclusionPaths: sliceToStringList(ctx, w.ExclusionPaths, diags),
+			ExclusionPaths:         sliceToStringList(ctx, w.ExclusionPaths, diags),
+			ExclusionPathMatchType: types.StringValue(orPrefix(w.ExclusionPathMatchType)),
 		}
 		if c := w.Categories; c != nil {
 			out.Categories = &wafCategoriesModel{
@@ -118,7 +219,13 @@ func applySecurityToModel(ctx context.Context, sec *skycloak.ClusterSecurity, m 
 		}
 		for _, re := range w.RuleExclusions {
 			out.RuleExclusions = append(out.RuleExclusions, wafRuleExclusionModel{
-				RuleIDs: sliceToStringList(ctx, re.RuleIDs, diags), Paths: sliceToStringList(ctx, re.Paths, diags),
+				RuleIDs: sliceToStringList(ctx, re.RuleIDs, diags), Paths: sliceToStringList(ctx, re.Paths, diags), MatchType: types.StringValue(orPrefix(re.MatchType)),
+			})
+		}
+		for _, te := range w.TargetExclusions {
+			out.TargetExclusions = append(out.TargetExclusions, wafTargetExclusionModel{
+				RuleIDs: sliceToStringList(ctx, te.RuleIDs, diags), Target: types.StringValue(te.Target), Name: types.StringValue(te.Name),
+				Paths: sliceToStringList(ctx, te.Paths, diags), MatchType: types.StringValue(orPrefix(te.MatchType)),
 			})
 		}
 		m.WAF = out
@@ -178,4 +285,53 @@ func perIPRPMToModel(v *int64, prior *rateLimitingModel) types.Int64 {
 		return types.Int64Value(0)
 	}
 	return types.Int64Null()
+}
+
+// Read an empty list as an empty set even on import, when there is no prior state.
+func trustedIPsToModel(ctx context.Context, trusted []string, diags *diag.Diagnostics) types.Set {
+	if len(trusted) == 0 {
+		return types.SetValueMust(types.StringType, nil)
+	}
+	v, d := types.SetValueFrom(ctx, types.StringType, trusted)
+	diags.Append(d...)
+	return v
+}
+
+// loginProtectionToModel maps the Login protection block read from the API.
+// The block is only reflected into state when the prior state or the
+// configuration already manages it, so a stored setting the configuration
+// omits never surfaces as drift, including right after an import. Limits the
+// server leaves out stay null.
+func loginProtectionToModel(ctx context.Context, lp *skycloak.LoginProtection, prior *rateLimitingModel, diags *diag.Diagnostics) *loginProtectionModel {
+	if lp == nil || prior == nil || prior.LoginProtection == nil {
+		return nil
+	}
+	out := &loginProtectionModel{Enabled: types.BoolValue(lp.Enabled), FormRPM: types.Int64Null(), AuthorizationRPM: types.Int64Null()}
+	if lp.FormRPM != nil {
+		out.FormRPM = types.Int64Value(*lp.FormRPM)
+	}
+	if lp.AuthorizationRPM != nil {
+		out.AuthorizationRPM = types.Int64Value(*lp.AuthorizationRPM)
+	}
+	prev := prior.LoginProtection.ExcludedRealms
+	switch {
+	case len(lp.ExcludedRealms) > 0:
+		v, d := types.SetValueFrom(ctx, types.StringType, lp.ExcludedRealms)
+		diags.Append(d...)
+		out.ExcludedRealms = v
+	case !prev.IsNull() && !prev.IsUnknown() && len(prev.Elements()) == 0:
+		// An empty set in the configuration stays an empty set rather than null.
+		out.ExcludedRealms = types.SetValueMust(types.StringType, []attr.Value{})
+	default:
+		out.ExcludedRealms = types.SetNull(types.StringType)
+	}
+	return out
+}
+
+// orPrefix reads an empty match type as the default, prefix.
+func orPrefix(s string) string {
+	if s == "" {
+		return "prefix"
+	}
+	return s
 }

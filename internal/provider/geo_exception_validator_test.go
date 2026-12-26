@@ -106,6 +106,9 @@ func TestGeoExceptionListValidator(t *testing.T) {
 
 func clusterSecurityTestState(t *testing.T, m clusterSecurityModel) tfsdk.State {
 	t.Helper()
+	if m.DenyIPsOrCIDRs.ElementType(context.Background()) == nil {
+		m.DenyIPsOrCIDRs = types.SetNull(types.StringType)
+	}
 	var resp resource.SchemaResponse
 	NewClusterSecurityResource().Schema(context.Background(), resource.SchemaRequest{}, &resp)
 	if resp.Diagnostics.HasError() {

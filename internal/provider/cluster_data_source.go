@@ -20,6 +20,21 @@ type clusterDataSource struct {
 	client *skycloak.Client
 }
 
+// clusterDataModel is the data source's state: the cluster attributes without
+// the upgrade path settings of the resource.
+type clusterDataModel struct {
+	ID                 types.String `tfsdk:"id"`
+	Name               types.String `tfsdk:"name"`
+	Type               types.String `tfsdk:"type"`
+	Size               types.String `tfsdk:"size"`
+	Version            types.String `tfsdk:"version"`
+	Location           types.String `tfsdk:"location"`
+	Site               types.String `tfsdk:"site"`
+	Status             types.String `tfsdk:"status"`
+	URL                types.String `tfsdk:"url"`
+	AutoUpgradeEnabled types.Bool   `tfsdk:"auto_upgrade_enabled"`
+}
+
 // NewClusterDataSource returns the skycloak_cluster data source.
 func NewClusterDataSource() datasource.DataSource {
 	return &clusterDataSource{}
@@ -60,7 +75,7 @@ func (d *clusterDataSource) Configure(_ context.Context, req datasource.Configur
 }
 
 func (d *clusterDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
-	var state clusterModel
+	var state clusterDataModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -72,7 +87,12 @@ func (d *clusterDataSource) Read(ctx context.Context, req datasource.ReadRequest
 		return
 	}
 
-	applyClusterToModel(cl, &state)
+	var m clusterModel
+	applyClusterToModel(cl, &m)
+	state = clusterDataModel{
+		ID: m.ID, Name: m.Name, Type: m.Type, Size: m.Size, Version: m.Version, Location: m.Location,
+		Site: m.Site, Status: m.Status, URL: m.URL, AutoUpgradeEnabled: m.AutoUpgradeEnabled,
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 

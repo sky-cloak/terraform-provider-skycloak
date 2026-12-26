@@ -26434,6 +26434,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/IPPathRule'
+        deny_ips_or_cidrs:
+          type: array
+          items:
+            type: string
+          maxItems: 1000
+          description: 'IPv4 and IPv6 addresses and CIDRs blocked on every path, before path rules and the geo-blocking check. At most 1000 entries. IPv4 CIDRs must be /8 or narrower and IPv6 CIDRs /32 or narrower, so `0.0.0.0/0` and `::/0` are rejected. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. The list is enforced only while `enabled` is true. Omit the field to keep the current list; send an empty list to clear it. Send the full list in one call.'
     IPPathRule:
       type: object
       required:
@@ -26615,6 +26621,27 @@ components:
         - dropdown
         - text_labels
         - flags
+    LoginProtectionConfig:
+      type: object
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+        form_rpm:
+          type: integer
+          minimum: 1
+          description: Requests per minute per client IP for each of the sign-in, sign-up and reset form posts. Each form counts on its own and the count is shared by all protected realms. Defaults to 20 when omitted.
+        authorization_rpm:
+          type: integer
+          minimum: 1
+          description: Requests per minute per client IP for the authorization endpoint. Defaults to 120 when omitted.
+        excluded_realms:
+          type: array
+          items:
+            type: string
+          description: Realm names that Login protection does not count.
+      description: Per-client-IP limits on the sign-in, sign-up and password reset forms and on the authorization endpoint. Part of Advanced Rate Limiting. It needs the `rate_limiting` plan feature and is enforced only while `rate_limiting.enabled` is true. Off until turned on. Omit the block from a rate limiting update to keep the stored setting.
     LogLevel:
       type: string
       enum:
@@ -27361,6 +27388,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EndpointRateLimit'
+        trusted_ips_or_cidrs:
+          type: array
+          items:
+            type: string
+          maxItems: 20
+          description: 'IPv4 and IPv6 addresses and CIDRs whose requests skip every rate limit, including the cluster-wide ceiling. Part of Advanced Rate Limiting: it needs the `rate_limiting` plan feature to be set. At most 20 entries. IPv4 CIDRs must be /16 or narrower and IPv6 CIDRs /32 or narrower. A bare address is a single host, and the same host or range may not appear twice. IPv4-mapped IPv6 entries such as `::ffff:192.0.2.1` are rejected; use the IPv4 form. Trusted addresses skip rate limits only; IP access control and geo-blocking still apply. Omit the field to keep the current list; send an empty list to clear it. Send the full list in one call.'
+        login_protection:
+          $ref: '#/components/schemas/LoginProtectionConfig'
     Realm:
       type: object
       required:
@@ -29743,10 +29778,64 @@ components:
             x-oapi-codegen-extra-tags:
               validate: omitnil,max=500
           description: URL paths exempt from WAF inspection.
+        path_match_type:
+          $ref: '#/components/schemas/WAFPathMatchType'
         rules:
           type: array
           items:
             $ref: '#/components/schemas/WAFRuleExclusion'
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/WAFTargetExclusion'
+          description: Exclusions that remove rule IDs from one named parameter, cookie or header only. Omit the field to keep the current list; send an empty list to clear it.
+    WAFPathMatchType:
+      type: string
+      enum:
+        - prefix
+        - pattern
+      description: How exclusion paths are matched against the request path.
+    WAFExclusionTarget:
+      type: string
+      enum:
+        - ARGS
+        - ARGS_GET
+        - ARGS_POST
+        - REQUEST_COOKIES
+        - REQUEST_COOKIES_NAMES
+        - REQUEST_HEADERS
+      description: The part of a request a per-target exclusion applies to.
+    WAFTargetExclusion:
+      type: object
+      required:
+        - rule_ids
+        - target
+        - name
+      properties:
+        rule_ids:
+          type: array
+          items:
+            type: string
+            x-oapi-codegen-extra-tags:
+              validate: omitnil,max=500
+          minItems: 1
+          description: Single OWASP CRS rule identifiers (digits only, no ranges) to remove from the named target.
+        target:
+          $ref: '#/components/schemas/WAFExclusionTarget'
+        name:
+          type: string
+          x-oapi-codegen-extra-tags:
+            validate: omitnil,max=500
+          description: Literal name of the parameter, cookie or header. It is not a pattern.
+        paths:
+          type: array
+          items:
+            type: string
+            x-oapi-codegen-extra-tags:
+              validate: omitnil,max=500
+          description: Restrict this exclusion to specific URL paths. Applies to every path when omitted.
+        match_type:
+          $ref: '#/components/schemas/WAFPathMatchType'
     WAFPreset:
       type: string
       enum:
@@ -29773,6 +29862,8 @@ components:
             x-oapi-codegen-extra-tags:
               validate: omitnil,max=500
           description: Restrict this exclusion to specific URL paths. Applies globally when omitted.
+        match_type:
+          $ref: '#/components/schemas/WAFPathMatchType'
     WebhookAuthorizationHeader:
       type: string
       maxLength: 2048
