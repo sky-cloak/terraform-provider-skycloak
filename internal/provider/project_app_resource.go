@@ -99,7 +99,9 @@ func (r *projectAppResource) Schema(_ context.Context, _ resource.SchemaRequest,
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. " +
 			"Changing `project_id` or `client_type` replaces the app. A confidential app's client secret is never stored in the state: " +
-			"use the `skycloak_project_app` ephemeral resource for an app, kept for one run, that hands its secret to the configuration.",
+			"use the `skycloak_project_app` ephemeral resource for an app, kept for one run, that hands its secret to the configuration. " +
+			"To get the secret of a kept confidential app, rotate it outside Terraform with the `rotate-secret` call of the " +
+			"Platform API, which answers the new secret once; the old secret stops working.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -146,7 +148,8 @@ func (r *projectAppResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				MarkdownDescription: "The exact addresses the project may send users back to after sign-out. Defaults to none.",
 			},
 			"backchannel_logout_uri": schema.StringAttribute{
-				Optional: true,
+				Optional:   true,
+				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 				MarkdownDescription: "The https address the project posts a logout token to when a session of the app ends " +
 					"(OpenID Connect Back-Channel Logout 1.0). Remove the argument to remove the address.",
 			},

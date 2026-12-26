@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -118,8 +120,14 @@ func (f *fakeAppAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(f.app())
 	case http.MethodDelete:
+		existed := f.exists
 		f.exists = false
 		f.deletes++
+		if !existed {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"not_found","message":"not found"}`))
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		if !f.exists {
@@ -568,5 +576,80 @@ func TestProjectAppUpdateSendsChangedSets(t *testing.T) {
 	resp.Diagnostics.Append(resp.State.Get(context.Background(), &m)...)
 	if len(m.RedirectURIs.Elements()) != 2 || len(m.GrantTypes.Elements()) != 2 {
 		t.Errorf("model = %+v", m)
+	}
+}
+
+func TestProjectAppEphemeralCloseIgnoresADeletedApp(t *testing.T) {
+	ctx := context.Background()
+	api := &fakeAppAPI{}
+	srv := httptest.NewTLSServer(api)
+	defer srv.Close()
+	server, _ := ephemeralServer(t, srv)
+	schemas, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ := schemas.EphemeralResourceSchemas["skycloak_project_app"].ValueType().(tftypes.Object)
+	open, err := server.OpenEphemeralResource(ctx, &tfprotov6.OpenEphemeralResourceRequest{
+		TypeName: "skycloak_project_app",
+		Config: ephemeralConfig(t, typ, map[string]tftypes.Value{
+			"project_id": tftypes.NewValue(tftypes.String, projectTestID),
+			"name":       tftypes.NewValue(tftypes.String, "ci"),
+			"grant_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String},
+				[]tftypes.Value{tftypes.NewValue(tftypes.String, "client_credentials")}),
+		}),
+	})
+	if err != nil || len(open.Diagnostics) > 0 {
+		t.Fatalf("open: %v %v", err, open.Diagnostics)
+	}
+	// The app is gone before the run closes it.
+	api.mu.Lock()
+	api.exists = false
+	api.mu.Unlock()
+
+	closed, err := server.CloseEphemeralResource(ctx, &tfprotov6.CloseEphemeralResourceRequest{
+		TypeName: "skycloak_project_app", Private: open.Private,
+	})
+	if err != nil || len(closed.Diagnostics) > 0 {
+		t.Fatalf("close: %v %v", err, closed.Diagnostics)
+	}
+	if api.deletes != 1 {
+		t.Errorf("deletes = %d, want 1", api.deletes)
+	}
+}
+
+func TestProjectAppEphemeralNeedsPlatformKey(t *testing.T) {
+	var resp ephemeral.ConfigureResponse
+	(&projectAppEphemeral{}).Configure(context.Background(),
+		ephemeral.ConfigureRequest{ProviderData: &providerClients{keycloak: &skycloak.Client{}}}, &resp)
+	if !resp.Diagnostics.HasError() ||
+		!strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "SKYCLOAK_PLATFORM_API_KEY") {
+		t.Errorf("want an error naming the environment variable, got %v", resp.Diagnostics)
+	}
+}
+
+func TestProjectAppRefusesAnEmptyBackchannelURIAndMalformedIDs(t *testing.T) {
+	ctx := context.Background()
+	refused := func(validators []validator.String, value string) bool {
+		var resp validator.StringResponse
+		for _, v := range validators {
+			v.ValidateString(ctx, validator.StringRequest{ConfigValue: types.StringValue(value)}, &resp)
+		}
+		return resp.Diagnostics.HasError()
+	}
+	uri := projectAppSchema(t).Schema.Attributes["backchannel_logout_uri"].(rschema.StringAttribute)
+	if !refused(uri.Validators, "") {
+		t.Error("an empty backchannel_logout_uri was accepted")
+	}
+	var sch datasource.SchemaResponse
+	(&projectAppDataSource{}).Schema(ctx, datasource.SchemaRequest{}, &sch)
+	for _, name := range []string{"id", "project_id"} {
+		attr := sch.Schema.Attributes[name].(dschema.StringAttribute)
+		if !refused(attr.Validators, "web") {
+			t.Errorf("a malformed %s was accepted", name)
+		}
+		if refused(attr.Validators, projectAppTestID) {
+			t.Errorf("a valid %s was refused", name)
+		}
 	}
 }

@@ -3,12 +3,12 @@
 page_title: "skycloak_project_app Resource - skycloak"
 subcategory: ""
 description: |-
-  An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing project_id or client_type replaces the app. A confidential app's client secret is never stored in the state: use the skycloak_project_app ephemeral resource for an app, kept for one run, that hands its secret to the configuration.
+  An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing project_id or client_type replaces the app. A confidential app's client secret is never stored in the state: use the skycloak_project_app ephemeral resource for an app, kept for one run, that hands its secret to the configuration. To get the secret of a kept confidential app, rotate it outside Terraform with the rotate-secret call of the Platform API, which answers the new secret once; the old secret stops working.
 ---
 
 # skycloak_project_app (Resource)
 
-An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing `project_id` or `client_type` replaces the app. A confidential app's client secret is never stored in the state: use the `skycloak_project_app` ephemeral resource for an app, kept for one run, that hands its secret to the configuration.
+An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing `project_id` or `client_type` replaces the app. A confidential app's client secret is never stored in the state: use the `skycloak_project_app` ephemeral resource for an app, kept for one run, that hands its secret to the configuration. To get the secret of a kept confidential app, rotate it outside Terraform with the `rotate-secret` call of the Platform API, which answers the new secret once; the old secret stops working.
 
 ## Example Usage
 

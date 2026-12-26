@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/sky-cloak/terraform-provider-skycloak/internal/skycloak"
@@ -50,8 +52,18 @@ func (d *projectAppDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Look up one app of a Skycloak Platform project by ID. The client secret is never returned.",
 		Attributes: map[string]schema.Attribute{
-			"id":                                  schema.StringAttribute{Required: true, MarkdownDescription: "App ID (UUID)."},
-			"project_id":                          schema.StringAttribute{Required: true, MarkdownDescription: "ID of the project the app belongs to."},
+			"id": schema.StringAttribute{
+				Required: true,
+				Validators: []validator.String{stringvalidator.RegexMatches(uuidPattern,
+					"must be an app ID (UUID in lower case)")},
+				MarkdownDescription: "App ID (UUID).",
+			},
+			"project_id": schema.StringAttribute{
+				Required: true,
+				Validators: []validator.String{stringvalidator.RegexMatches(uuidPattern,
+					"must be a project ID (UUID in lower case)")},
+				MarkdownDescription: "ID of the project the app belongs to.",
+			},
 			"name":                                schema.StringAttribute{Computed: true, MarkdownDescription: "The app's name, shown to users on the sign-in page."},
 			"client_type":                         schema.StringAttribute{Computed: true, MarkdownDescription: "Whether the app holds a client secret: `confidential` or `public`."},
 			"grant_types":                         strs("The grants the app may use."),
