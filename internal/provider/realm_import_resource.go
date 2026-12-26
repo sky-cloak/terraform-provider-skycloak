@@ -209,7 +209,7 @@ func (r *realmImportResource) Create(ctx context.Context, req resource.CreateReq
 			resp.Diagnostics.AddError("Unable to upload the realm artifact", err.Error())
 			return
 		}
-		createReq.UploadS3Key = presigned.S3Key
+		createReq.UploadS3Key = presigned.S3Key // gitleaks:allow (a field copy, not a credential)
 	}
 
 	imp, err := r.client.CreateRealmImport(ctx, clusterID, createReq)
