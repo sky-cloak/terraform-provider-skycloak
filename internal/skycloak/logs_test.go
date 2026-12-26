@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
+
+	"github.com/sky-cloak/terraform-provider-skycloak/internal/apiclient"
 )
 
 func TestClusterLogsEventsBuild(t *testing.T) {
@@ -57,6 +59,36 @@ func TestClusterEventsQueryKeepsReservedCharacters(t *testing.T) {
 		t.Fatalf("ListClusterEvents: %v", err)
 	}
 	want := url.Values{"limit": {"10"}, "username": {username}, "search": {search}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("query = %v, want %v", got, want)
+	}
+}
+
+func TestClusterEventsQueryRepeatsListValues(t *testing.T) {
+	var got url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		if got, err = url.ParseQuery(r.URL.RawQuery); err != nil {
+			t.Errorf("parse query %q: %v", r.URL.RawQuery, err)
+		}
+		writeJSON(w, 200, `[]`)
+	}))
+	defer srv.Close()
+
+	// A comma inside a value must not split it into two list items.
+	params := &apiclient.ListClusterEventsParams{
+		ClientIds:      &[]string{"web,admin", "cli"},
+		Types:          &[]apiclient.UserEventType{"LOGIN", "LOGOUT"},
+		OperationTypes: &[]apiclient.AdminOperationType{"CREATE", "DELETE"},
+	}
+	if _, err := newTestClient(srv.URL).gen.ListClusterEventsWithResponse(context.Background(), cid(cuid), params); err != nil {
+		t.Fatalf("ListClusterEvents: %v", err)
+	}
+	want := url.Values{
+		"client_ids":      {"web,admin", "cli"},
+		"types":           {"LOGIN", "LOGOUT"},
+		"operation_types": {"CREATE", "DELETE"},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("query = %v, want %v", got, want)
 	}
