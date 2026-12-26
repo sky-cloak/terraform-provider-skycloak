@@ -94,13 +94,6 @@ func (d *projectAppDataSource) Read(ctx context.Context, req datasource.ReadRequ
 	}
 	m := projectAppModel{}
 	applyApp(a, &m)
-	cfg = projectAppDataSourceModel{
-		ID: m.ID, ProjectID: m.ProjectID, Name: m.Name, ClientType: m.ClientType, GrantTypes: m.GrantTypes,
-		RedirectURIs: m.RedirectURIs, PostLogoutRedirectURIs: m.PostLogoutRedirectURIs,
-		BackchannelLogoutURI:             m.BackchannelLogoutURI,
-		BackchannelLogoutSessionRequired: m.BackchannelLogoutSessionRequired,
-		RequirePar:                       m.RequirePar, RequireDpop: m.RequireDpop, AllowedResources: m.AllowedResources,
-		ClientID: m.ClientID, CreatedAt: m.CreatedAt,
-	}
+	cfg = projectAppDataSourceModel(m)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
 }
