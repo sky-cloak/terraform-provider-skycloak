@@ -40,7 +40,7 @@ jobs:
       VERSION: v1.0.0
     steps:
       # No persisted credentials: the push below uses the app token.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -52,10 +52,11 @@ jobs:
 
       - name: Mint the releaser app token
         id: app-token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ secrets.RELEASER_APP_ID }}
           private-key: ${{ secrets.RELEASER_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Tag the release
         env:

@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"testing"
 )
 
@@ -34,5 +36,28 @@ func TestClusterLogsEventsBuild(t *testing.T) {
 	}
 	if ev, err := c.ListClusterEvents(context.Background(), cuid, EventQuery{Limit: 10, Category: "user"}); err != nil || len(ev) != 1 || ev[0].Username != "jdoe" {
 		t.Fatalf("ListClusterEvents: %+v, %v", ev, err)
+	}
+}
+
+func TestClusterEventsQueryKeepsReservedCharacters(t *testing.T) {
+	const search = `a&b=c,d #e+f%g;h`
+	const username = "jane+test@example.com"
+	var got url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		if got, err = url.ParseQuery(r.URL.RawQuery); err != nil {
+			t.Errorf("parse query %q: %v", r.URL.RawQuery, err)
+		}
+		writeJSON(w, 200, `[]`)
+	}))
+	defer srv.Close()
+
+	q := EventQuery{Limit: 10, Username: username, Search: search}
+	if _, err := newTestClient(srv.URL).ListClusterEvents(context.Background(), cuid, q); err != nil {
+		t.Fatalf("ListClusterEvents: %v", err)
+	}
+	want := url.Values{"limit": {"10"}, "username": {username}, "search": {search}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("query = %v, want %v", got, want)
 	}
 }

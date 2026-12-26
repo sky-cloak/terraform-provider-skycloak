@@ -15,8 +15,6 @@ on:
 
 permissions:
   contents: read
-  # Only to approve the bot's PR; the branch and PR are written by the app token.
-  pull-requests: write
 
 concurrency:
   group: spec-sync-${{ github.event.action == 'api-spec-updated' && 'platform' || 'app' }}
@@ -31,7 +29,7 @@ jobs:
     outputs:
       branches: ${{ steps.branches.outputs.branches }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: List the branches to sync
         id: branches
         run: |
@@ -46,13 +44,17 @@ jobs:
       matrix:
         branch: ${{ fromJSON(needs.plan.outputs.branches) }}
     runs-on: skycloak
+    permissions:
+      contents: read
+      # Only to approve the bot's PR; the branch and PR are written by the app token.
+      pull-requests: write
     env:
       VERIFY_ATTEMPTS: 3
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ matrix.branch }}
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.5"
 
@@ -125,7 +127,7 @@ jobs:
       # it at test time, where one 502 failed a run. Not fatal: if the install
       # blips, the retried tests fall back to downloading the CLI themselves, so
       # the install alone can't fail the run.
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         continue-on-error: true
         with:
           terraform_wrapper: false
@@ -161,15 +163,17 @@ jobs:
       # triggers pull_request workflows, so it would have no checks to wait for.
       - name: Mint the releaser app token
         id: app-token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ secrets.RELEASER_APP_ID }}
           private-key: ${{ secrets.RELEASER_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Open PR if the spec changed
         if: env.SPEC_SOURCE == 'app'
         id: pr
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6.1.0
         with:
           token: ${{ steps.app-token.outputs.token }}
           branch: chore/openapi-sync-${{ matrix.branch }}
@@ -193,7 +197,7 @@ jobs:
       - name: Open PR if the Platform spec changed
         if: env.SPEC_SOURCE == 'platform'
         id: platform-pr
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6.1.0
         with:
           token: ${{ steps.app-token.outputs.token }}
           branch: chore/openapi-sync-platform

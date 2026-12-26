@@ -6,6 +6,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+- Updated third-party dependencies to releases that carry security fixes, and regenerated the API clients with a newer generator.
+
 ### Added
 - The target API version is named by the committed pin file `internal/apiclient/api-version.pin`. `make generate` checks it against the spec's `Versions` enum, which may hold several entries, and writes it as the default API version; it fails, naming the pin and the entries, when the pin is not in the enum, or when the file is missing, empty or holds more than one value. The default `api_version` does not change.
 - `skycloak_cluster`: new optional `target_version` takes the cluster to a later Keycloak version one version at a time, running every version of the upgrade path in order. Use it instead of `version`, which is now optional too; exactly one of them is set, and existing configurations keep working. `upgrade_timing` is `now` (the default) or `maintenance_window`. With `now`, apply waits until the cluster runs the target, for at most `upgrade_timeout` (a duration, default `1h`). With `maintenance_window`, apply returns once the path is accepted, one step runs per maintenance window, and later plans show no change while it runs. `upgrade_force` accepts breaking changes and major version jumps; without it such a path is refused and the blocking versions are listed. It never overrides an incompatible extension or an inactive version. A failed or cancelled path, or a timeout, fails apply and names the version the cluster reached. The new computed `running_version` is the version the cluster runs, shown apart from the target. The path settings apply when `target_version` changes. A new cluster is created on its target version.
