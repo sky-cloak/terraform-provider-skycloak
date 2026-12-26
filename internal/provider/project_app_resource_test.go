@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -146,8 +147,8 @@ func projectAppSchema(t *testing.T) resource.SchemaResponse {
 	return projectResourceSchema(t, &projectAppResource{})
 }
 
-// projectAppValue builds an app object value. A nil secret is null.
-func projectAppValue(sch resource.SchemaResponse, name, clientType string, secret *string) tftypes.Value {
+// projectAppValue builds an app object value.
+func projectAppValue(sch resource.SchemaResponse, name, clientType string) tftypes.Value {
 	typ := sch.Schema.Type().TerraformType(context.Background()).(tftypes.Object)
 	str := func(s string) tftypes.Value { return tftypes.NewValue(tftypes.String, s) }
 	set := func(vals ...string) tftypes.Value {
@@ -156,10 +157,6 @@ func projectAppValue(sch resource.SchemaResponse, name, clientType string, secre
 			elems = append(elems, str(v))
 		}
 		return tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, elems)
-	}
-	sec := tftypes.NewValue(tftypes.String, nil)
-	if secret != nil {
-		sec = str(*secret)
 	}
 	return tftypes.NewValue(typ, map[string]tftypes.Value{
 		"id":                                  str(projectAppTestID),
@@ -175,65 +172,130 @@ func projectAppValue(sch resource.SchemaResponse, name, clientType string, secre
 		"require_dpop":                        tftypes.NewValue(tftypes.Bool, false),
 		"allowed_resources":                   set(),
 		"client_id":                           str("cid_1"),
-		"client_secret":                       sec,
 		"created_at":                          str("2026-12-01T10:00:00Z"),
 	})
 }
 
-func TestProjectAppCreateKeepsTheSecret(t *testing.T) {
-	for _, c := range []struct {
-		clientType string
-		wantSecret string
-	}{{"confidential", "secret-1"}, {"public", ""}} {
-		api := &fakeAppAPI{}
-		r := &projectAppResource{client: projectAppTestClient(t, api)}
-		sch := projectAppSchema(t)
-
-		plan := tfsdk.Plan{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", c.clientType, nil)}
-		resp := resource.CreateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: tftypes.NewValue(sch.Schema.Type().TerraformType(context.Background()), nil)}}
-		r.Create(context.Background(), resource.CreateRequest{Plan: plan}, &resp)
-		if resp.Diagnostics.HasError() {
-			t.Fatalf("%s: %v", c.clientType, resp.Diagnostics)
-		}
-		var m projectAppModel
-		resp.Diagnostics.Append(resp.State.Get(context.Background(), &m)...)
-		if m.ID.ValueString() != projectAppTestID || m.ClientID.ValueString() != "cid_1" {
-			t.Errorf("%s: model = %+v", c.clientType, m)
-		}
-		if c.wantSecret == "" && !m.ClientSecret.IsNull() {
-			t.Errorf("a public app has the secret %q", m.ClientSecret.ValueString())
-		}
-		if c.wantSecret != "" && m.ClientSecret.ValueString() != c.wantSecret {
-			t.Errorf("client_secret = %q, want %q", m.ClientSecret.ValueString(), c.wantSecret)
-		}
-	}
-}
-
-func TestProjectAppReadKeepsTheSecretAndDropsAMissingApp(t *testing.T) {
-	api := &fakeAppAPI{exists: true, clientType: "confidential", name: "Web", redirects: []string{"https://app.example.com/callback"}}
+func TestProjectAppCreateKeepsNoSecret(t *testing.T) {
+	api := &fakeAppAPI{}
 	r := &projectAppResource{client: projectAppTestClient(t, api)}
 	sch := projectAppSchema(t)
-	secret := "kept"
 
-	state := tfsdk.State{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", "confidential", &secret)}
-	resp := resource.ReadResponse{State: state}
-	r.Read(context.Background(), resource.ReadRequest{State: state}, &resp)
+	plan := tfsdk.Plan{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", "confidential")}
+	resp := resource.CreateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: tftypes.NewValue(sch.Schema.Type().TerraformType(context.Background()), nil)}}
+	r.Create(context.Background(), resource.CreateRequest{Plan: plan}, &resp)
 	if resp.Diagnostics.HasError() {
 		t.Fatalf("diagnostics: %v", resp.Diagnostics)
 	}
 	var m projectAppModel
 	resp.Diagnostics.Append(resp.State.Get(context.Background(), &m)...)
-	if m.ClientSecret.ValueString() != "kept" {
-		t.Errorf("read lost the client secret: %q", m.ClientSecret.ValueString())
+	if m.ID.ValueString() != projectAppTestID || m.ClientID.ValueString() != "cid_1" {
+		t.Errorf("model = %+v", m)
+	}
+	if strings.Contains(resp.State.Raw.String(), "secret-1") {
+		t.Error("the client secret reached the state")
+	}
+}
+
+func TestProjectAppCreateSendsNothingWhenASetDoesNotConvert(t *testing.T) {
+	api := &fakeAppAPI{}
+	r := &projectAppResource{client: projectAppTestClient(t, api)}
+	sch := projectAppSchema(t)
+
+	val := projectAppValue(sch, "Web", "public")
+	vals := map[string]tftypes.Value{}
+	if err := val.As(&vals); err != nil {
+		t.Fatal(err)
+	}
+	vals["redirect_uris"] = tftypes.NewValue(tftypes.Set{ElementType: tftypes.String},
+		[]tftypes.Value{tftypes.NewValue(tftypes.String, nil)})
+	plan := tfsdk.Plan{Schema: sch.Schema, Raw: tftypes.NewValue(val.Type(), vals)}
+	resp := resource.CreateResponse{State: tfsdk.State{Schema: sch.Schema, Raw: tftypes.NewValue(val.Type(), nil)}}
+	r.Create(context.Background(), resource.CreateRequest{Plan: plan}, &resp)
+	if !resp.Diagnostics.HasError() || api.creates != 0 {
+		t.Errorf("creates = %d, diagnostics = %v", api.creates, resp.Diagnostics)
+	}
+}
+
+func TestProjectAppProjectIDMustBeALowerCaseUUID(t *testing.T) {
+	attr, ok := projectAppSchema(t).Schema.Attributes["project_id"].(rschema.StringAttribute)
+	if !ok {
+		t.Fatal("project_id must be a string")
+	}
+	for id, valid := range map[string]bool{
+		projectTestID:                          true,
+		"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA": false,
+		"not-an-id":                            false,
+	} {
+		resp := &validator.StringResponse{}
+		for _, v := range attr.Validators {
+			v.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("project_id"), ConfigValue: types.StringValue(id)}, resp)
+		}
+		if resp.Diagnostics.HasError() == valid {
+			t.Errorf("%q: diagnostics = %v", id, resp.Diagnostics)
+		}
+	}
+}
+
+func TestProjectAppReadDropsAMissingApp(t *testing.T) {
+	api := &fakeAppAPI{}
+	r := &projectAppResource{client: projectAppTestClient(t, api)}
+	sch := projectAppSchema(t)
+
+	state := tfsdk.State{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", "confidential")}
+	resp := resource.ReadResponse{State: state}
+	r.Read(context.Background(), resource.ReadRequest{State: state}, &resp)
+	if resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
+		t.Errorf("a deleted app must leave the state: %v", resp.Diagnostics)
+	}
+}
+
+func TestProjectAppEphemeralOpenAndClose(t *testing.T) {
+	ctx := context.Background()
+	api := &fakeAppAPI{}
+	srv := httptest.NewTLSServer(api)
+	defer srv.Close()
+	server, _ := ephemeralServer(t, srv)
+	schemas, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ := schemas.EphemeralResourceSchemas["skycloak_project_app"].ValueType().(tftypes.Object)
+
+	cfg := ephemeralConfig(t, typ, map[string]tftypes.Value{
+		"project_id": tftypes.NewValue(tftypes.String, projectTestID),
+		"name":       tftypes.NewValue(tftypes.String, "ci"),
+		"grant_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String},
+			[]tftypes.Value{tftypes.NewValue(tftypes.String, "client_credentials")}),
+	})
+	open, err := server.OpenEphemeralResource(ctx, &tfprotov6.OpenEphemeralResourceRequest{
+		TypeName: "skycloak_project_app", Config: cfg,
+	})
+	if err != nil || len(open.Diagnostics) > 0 {
+		t.Fatalf("open: %v %v", err, open.Diagnostics)
+	}
+	result, err := open.Result.Unmarshal(typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]tftypes.Value
+	if err := result.As(&got); err != nil {
+		t.Fatal(err)
+	}
+	var secret string
+	_ = got["client_secret"].As(&secret)
+	if secret != "secret-1" || api.clientType != "confidential" {
+		t.Errorf("secret = %q, client type = %q", secret, api.clientType)
 	}
 
-	api.mu.Lock()
-	api.exists = false
-	api.mu.Unlock()
-	gone := resource.ReadResponse{State: state}
-	r.Read(context.Background(), resource.ReadRequest{State: state}, &gone)
-	if gone.Diagnostics.HasError() || !gone.State.Raw.IsNull() {
-		t.Errorf("a deleted app must leave the state: %v", gone.Diagnostics)
+	closed, err := server.CloseEphemeralResource(ctx, &tfprotov6.CloseEphemeralResourceRequest{
+		TypeName: "skycloak_project_app", Private: open.Private,
+	})
+	if err != nil || len(closed.Diagnostics) > 0 {
+		t.Fatalf("close: %v %v", err, closed.Diagnostics)
+	}
+	if api.deletes != 1 || api.exists {
+		t.Errorf("deletes = %d, app exists = %v", api.deletes, api.exists)
 	}
 }
 
@@ -243,7 +305,7 @@ func TestProjectAppUpdateSendsChangesAndRemovesBackchannel(t *testing.T) {
 	r := &projectAppResource{client: projectAppTestClient(t, api)}
 	sch := projectAppSchema(t)
 
-	oldVal := projectAppValue(sch, "Web", "confidential", nil)
+	oldVal := projectAppValue(sch, "Web", "confidential")
 	vals := map[string]tftypes.Value{}
 	if err := oldVal.As(&vals); err != nil {
 		t.Fatal(err)
@@ -279,7 +341,7 @@ func TestProjectAppDeleteIgnoresAMissingApp(t *testing.T) {
 	api := &fakeAppAPI{exists: true, clientType: "public"}
 	r := &projectAppResource{client: projectAppTestClient(t, api)}
 	sch := projectAppSchema(t)
-	state := tfsdk.State{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", "public", nil)}
+	state := tfsdk.State{Schema: sch.Schema, Raw: projectAppValue(sch, "Web", "public")}
 	resp := resource.DeleteResponse{State: state}
 	r.Delete(context.Background(), resource.DeleteRequest{State: state}, &resp)
 	if resp.Diagnostics.HasError() || api.deletes != 1 {
@@ -311,16 +373,15 @@ func TestProjectAppImportTakesProjectAndAppID(t *testing.T) {
 
 func TestProjectAppSchemaShape(t *testing.T) {
 	sch := projectAppSchema(t)
-	secret, ok := sch.Schema.Attributes["client_secret"].(rschema.StringAttribute)
-	if !ok || !secret.Sensitive || !secret.Computed || secret.Optional || secret.Required {
-		t.Errorf("client_secret must be computed and sensitive: %+v", secret)
+	if _, ok := sch.Schema.Attributes["client_secret"]; ok {
+		t.Error("the resource must not hold the client secret")
 	}
 	for _, name := range []string{"project_id", "client_type"} {
 		attr, ok := sch.Schema.Attributes[name].(rschema.StringAttribute)
 		if !ok || !attr.IsRequired() {
 			t.Fatalf("%s must be a required string", name)
 		}
-		raw := projectAppValue(sch, "Web", "public", nil)
+		raw := projectAppValue(sch, "Web", "public")
 		for _, c := range []struct {
 			plan    string
 			replace bool
@@ -432,25 +493,24 @@ data "skycloak_project_app" "test" {
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "id", projectAppTestID),
 					tfresource.TestCheckResourceAttr(addr, "client_id", "cid_1"),
-					tfresource.TestCheckResourceAttr(addr, "client_secret", "secret-1"),
+					tfresource.TestCheckNoResourceAttr(addr, "client_secret"),
 					tfresource.TestCheckResourceAttr(addr, "require_par", "false"),
 					tfresource.TestCheckResourceAttr("data.skycloak_project_app.test", "client_id", "cid_1"),
 					tfresource.TestCheckNoResourceAttr("data.skycloak_project_app.test", "client_secret"),
 				),
 			},
 			{
-				ResourceName:            addr,
-				ImportState:             true,
-				ImportStateId:           projectTestID + "/" + projectAppTestID,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"client_secret"},
+				ResourceName:      addr,
+				ImportState:       true,
+				ImportStateId:     projectTestID + "/" + projectAppTestID,
+				ImportStateVerify: true,
 			},
 			{
 				Config: config("Web 2", "confidential", "  require_par = true\n"),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "name", "Web 2"),
 					tfresource.TestCheckResourceAttr(addr, "require_par", "true"),
-					tfresource.TestCheckResourceAttr(addr, "client_secret", "secret-1"),
+					tfresource.TestCheckNoResourceAttr(addr, "client_secret"),
 				),
 			},
 			{
@@ -470,7 +530,7 @@ func TestProjectAppUpdateSendsChangedSets(t *testing.T) {
 	r := &projectAppResource{client: projectAppTestClient(t, api)}
 	sch := projectAppSchema(t)
 
-	oldVal := projectAppValue(sch, "Web", "confidential", nil)
+	oldVal := projectAppValue(sch, "Web", "confidential")
 	state := tfsdk.State{Schema: sch.Schema, Raw: oldVal}
 
 	set := func(vals ...string) tftypes.Value {

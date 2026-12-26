@@ -235,5 +235,5 @@ func platformDataSources() []func() datasource.DataSource {
 }
 
 func (p *skycloakProvider) EphemeralResources(_ context.Context) []func() ephemeral.EphemeralResource {
-	return []func() ephemeral.EphemeralResource{NewWorkspaceAPIKeyEphemeralResource}
+	return []func() ephemeral.EphemeralResource{NewProjectAppEphemeralResource, NewWorkspaceAPIKeyEphemeralResource}
 }

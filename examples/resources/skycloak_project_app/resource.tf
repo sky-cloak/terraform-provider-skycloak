@@ -6,7 +6,7 @@ resource "skycloak_project" "production" {
   region       = "eu"
 }
 
-# A confidential app keeps a client secret.
+# A confidential app holds a client secret, which Terraform does not store.
 resource "skycloak_project_app" "web" {
   project_id    = skycloak_project.production.id
   name          = "Web"

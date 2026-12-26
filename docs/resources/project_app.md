@@ -3,12 +3,12 @@
 page_title: "skycloak_project_app Resource - skycloak"
 subcategory: ""
 description: |-
-  An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing project_id or client_type replaces the app. A confidential app's client_secret is answered once, when the app is created, and Terraform keeps it in the state from then on. To get a new secret, replace the app.
+  An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing project_id or client_type replaces the app. A confidential app's client secret is never stored in the state: use the skycloak_project_app ephemeral resource for an app, kept for one run, that hands its secret to the configuration.
 ---
 
 # skycloak_project_app (Resource)
 
-An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing `project_id` or `client_type` replaces the app. A confidential app's `client_secret` is answered once, when the app is created, and Terraform keeps it in the state from then on. To get a new secret, replace the app.
+An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. Changing `project_id` or `client_type` replaces the app. A confidential app's client secret is never stored in the state: use the `skycloak_project_app` ephemeral resource for an app, kept for one run, that hands its secret to the configuration.
 
 ## Example Usage
 
@@ -21,7 +21,7 @@ resource "skycloak_project" "production" {
   region       = "eu"
 }
 
-# A confidential app keeps a client secret.
+# A confidential app holds a client secret, which Terraform does not store.
 resource "skycloak_project_app" "web" {
   project_id    = skycloak_project.production.id
   name          = "Web"
@@ -70,7 +70,6 @@ output "client_id" {
 ### Read-Only
 
 - `client_id` (String) The OAuth client ID the app sends to the project's address.
-- `client_secret` (String, Sensitive) The client secret of a confidential app. It is answered once, when the app is created, and kept in the state from then on. Null for a public app and for an imported app.
 - `created_at` (String) When the app was created, as an RFC 3339 time.
 - `id` (String) App ID (UUID).
 
@@ -81,7 +80,6 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# Import takes the project ID and the app ID. The client secret is not
-# recovered by an import.
+# Import takes the project ID and the app ID.
 terraform import skycloak_project_app.web 22222222-2222-4222-8222-222222222222/44444444-4444-4444-8444-444444444444
 ```

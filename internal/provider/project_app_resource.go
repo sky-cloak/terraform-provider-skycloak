@@ -47,7 +47,6 @@ type projectAppModel struct {
 	RequireDpop                      types.Bool   `tfsdk:"require_dpop"`
 	AllowedResources                 types.Set    `tfsdk:"allowed_resources"`
 	ClientID                         types.String `tfsdk:"client_id"`
-	ClientSecret                     types.String `tfsdk:"client_secret"`
 	CreatedAt                        types.String `tfsdk:"created_at"`
 }
 
@@ -69,7 +68,7 @@ func setStrings(ctx context.Context, s types.Set, diags *diag.Diagnostics) []str
 }
 
 // applyApp copies what the API reports onto the model. The client secret is
-// left as it is: the API answers it once, at create.
+// never copied: it must not reach the state.
 func applyApp(a *skycloak.App, m *projectAppModel) {
 	m.ID = types.StringValue(a.ID)
 	m.ProjectID = types.StringValue(a.ProjectID)
@@ -99,8 +98,8 @@ func (r *projectAppResource) Schema(_ context.Context, _ resource.SchemaRequest,
 	emptySet := setdefault.StaticValue(types.SetValueMust(types.StringType, nil))
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An OpenID Connect and OAuth 2.1 app registered in a Skycloak Platform project. " +
-			"Changing `project_id` or `client_type` replaces the app. A confidential app's `client_secret` is answered once, " +
-			"when the app is created, and Terraform keeps it in the state from then on. To get a new secret, replace the app.",
+			"Changing `project_id` or `client_type` replaces the app. A confidential app's client secret is never stored in the state: " +
+			"use the `skycloak_project_app` ephemeral resource for an app, kept for one run, that hands its secret to the configuration.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -108,7 +107,9 @@ func (r *projectAppResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				PlanModifiers:       useState,
 			},
 			"project_id": schema.StringAttribute{
-				Required:            true,
+				Required: true,
+				Validators: []validator.String{stringvalidator.RegexMatches(uuidPattern,
+					"must be a project ID (UUID in lower case)")},
 				MarkdownDescription: "ID of the project the app belongs to. Changing it replaces the app.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
@@ -182,13 +183,6 @@ func (r *projectAppResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				MarkdownDescription: "The OAuth client ID the app sends to the project's address.",
 				PlanModifiers:       useState,
 			},
-			"client_secret": schema.StringAttribute{
-				Computed:  true,
-				Sensitive: true,
-				MarkdownDescription: "The client secret of a confidential app. It is answered once, when the app is created, and kept " +
-					"in the state from then on. Null for a public app and for an imported app.",
-				PlanModifiers: useState,
-			},
 			"created_at": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "When the app was created, as an RFC 3339 time.",
@@ -217,7 +211,7 @@ func (r *projectAppResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
-	created, err := r.client.CreateApp(ctx, plan.ProjectID.ValueString(), skycloak.AppCreate{
+	in := skycloak.AppCreate{
 		Name:                             plan.Name.ValueString(),
 		ClientType:                       plan.ClientType.ValueString(),
 		GrantTypes:                       setStrings(ctx, plan.GrantTypes, &resp.Diagnostics),
@@ -228,21 +222,18 @@ func (r *projectAppResource) Create(ctx context.Context, req resource.CreateRequ
 		RequirePar:                       plan.RequirePar.ValueBool(),
 		RequireDpop:                      plan.RequireDpop.ValueBool(),
 		AllowedResources:                 setStrings(ctx, plan.AllowedResources, &resp.Diagnostics),
-	})
+	}
+	// A set that does not convert must stop here, before an app exists.
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	created, err := r.client.CreateApp(ctx, plan.ProjectID.ValueString(), in)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to create app", err.Error())
 		return
 	}
 	applyApp(created, &plan)
-	// The secret is answered now and never again, so it is stored before anything
-	// else can fail. A public app has none.
-	plan.ClientSecret = types.StringNull()
-	if created.ClientSecret != "" {
-		plan.ClientSecret = types.StringValue(created.ClientSecret)
-	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
