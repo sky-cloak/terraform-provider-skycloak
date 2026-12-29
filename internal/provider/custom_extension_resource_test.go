@@ -47,6 +47,8 @@ type fakeExtensionAPI struct {
 	publishes int
 	patches   int
 	writes    int
+	// patchFails refuses every PATCH.
+	patchFails bool
 	// onGet, when set, runs once before the first GET that follows a write
 	// (while the scan runs), for example to publish another JAR meanwhile.
 	onGet func(a *fakeExtensionAPI)
@@ -139,6 +141,10 @@ func (a *fakeExtensionAPI) server(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(a.body()))
 		case r.Method == http.MethodPatch && r.URL.Path == "/extensions/"+testExtensionID:
 			a.patches++
+			if a.patchFails {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			a.write("", false)
 			_, _ = w.Write([]byte(a.body()))
 		case r.Method == http.MethodDelete && r.URL.Path == "/extensions/"+testExtensionID:
@@ -938,4 +944,74 @@ func TestCustomExtensionResourceLocalOnlyChangeSendsNothing(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestCustomExtensionResourceZeroValueEditSendsNothing spells out values the
+// request cannot tell from omitted ones. Nothing may be sent, and the state
+// must take the configured values.
+func TestCustomExtensionResourceZeroValueEditSendsNothing(t *testing.T) {
+	addr := "skycloak_custom_extension.test"
+	param := func(extra string) string {
+		return fmt.Sprintf("  parameters = [{ key = \"k\", label = \"K\", type = \"text\"%s }]\n", extra)
+	}
+	for name, tc := range map[string]struct{ before, after, attr, want string }{
+		"parameters":    {"", "  parameters = []\n", "parameters.#", "0"},
+		"required":      {param(""), param(", required = false"), "parameters.0.required", "false"},
+		"is_sensitive":  {param(""), param(", is_sensitive = false"), "parameters.0.is_sensitive", "false"},
+		"default_value": {param(""), param(`, default_value = ""`), "parameters.0.default_value", ""},
+		"options":       {param(""), param(", options = []"), "parameters.0.options.#", "0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			jar, _ := extensionJar(t, "same")
+			api := &fakeExtensionAPI{script: []string{"ready"}}
+			srv := api.server(t)
+			defer srv.Close()
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []tfresource.TestStep{
+					{Config: extensionConfig(srv.URL, jar, "1.0.0", tc.before)},
+					{
+						Config: extensionConfig(srv.URL, jar, "1.0.0", tc.after),
+						ConfigPlanChecks: tfresource.ConfigPlanChecks{
+							PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+						},
+						Check: tfresource.ComposeAggregateTestCheckFunc(
+							tfresource.TestCheckResourceAttr(addr, tc.attr, tc.want),
+							func(*terraform.State) error {
+								api.mu.Lock()
+								defer api.mu.Unlock()
+								if api.writes != 1 {
+									return fmt.Errorf("writes = %d, want only the upload", api.writes)
+								}
+								return nil
+							},
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestCustomExtensionUpdateKeepsPublishWhenMetadataFails checks that a publish
+// that went through is stored even though the update after it failed.
+func TestCustomExtensionUpdateKeepsPublishWhenMetadataFails(t *testing.T) {
+	jar, sum := extensionJar(t, "jar")
+	jar2, sum2 := extensionJar(t, "jar2")
+	api := &fakeExtensionAPI{version: "1.0.0", status: "ready", patchFails: true}
+	srv := api.server(t)
+	defer srv.Close()
+
+	got, resp := runExtensionUpdate(t, srv.URL, extensionState(jar, sum, "1.0.0", "none"), extensionPlan(jar2, sum2, "1.1.0", "none"))
+	if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != "Unable to update extension" {
+		t.Fatalf("expected the metadata update to fail, got %v", resp.Diagnostics)
+	}
+	if api.publishes != 1 {
+		t.Fatalf("publishes = %d, want 1", api.publishes)
+	}
+	if got.Version.ValueString() != "1.1.0" || got.ContentSHA256.ValueString() != sum2 {
+		t.Errorf("the published version must be recorded: %+v", got)
+	}
 }

@@ -344,12 +344,15 @@ func (r *customExtensionResource) Update(ctx context.Context, req resource.Updat
 	// A changed JAR or version publishes a new version.
 	published := plan.ContentSHA256.ValueString() != state.ContentSHA256.ValueString() || plan.Version.ValueString() != state.Version.ValueString()
 
-	// wait_for and the JAR path live only in Terraform. When nothing else
-	// changed there is nothing to send: store them and keep what the API
-	// reported last.
+	// wait_for and the JAR path live only in Terraform, and the request does not
+	// tell an omitted value from false, "" or an empty list. When the request is
+	// unchanged there is nothing to send: store the planned values and keep what
+	// the API reported last.
 	if !published && reflect.DeepEqual(plan.uploadRequest(), state.uploadRequest()) {
-		state.Jar, state.WaitFor = plan.Jar, plan.WaitFor
-		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		plan.ID, plan.Source, plan.CreatedAt, plan.UpdatedAt = state.ID, state.Source, state.CreatedAt, state.UpdatedAt
+		plan.ScanStatus, plan.ScanMessage = state.ScanStatus, state.ScanMessage
+		plan.LatestVersion, plan.Versions = state.LatestVersion, state.Versions
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		return
 	}
 
@@ -370,6 +373,12 @@ func (r *customExtensionResource) Update(ctx context.Context, req resource.Updat
 	ext, err := r.client.UpdateExtensionMetadata(ctx, plan.ID.ValueString(), plan.uploadRequest())
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to update extension", err.Error())
+		// The publish already happened and the API accepts each version once,
+		// so record it or the next apply would publish it again.
+		if published {
+			state.Version, state.ContentSHA256 = plan.Version, plan.ContentSHA256
+			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		}
 		return
 	}
 	r.finishWrite(ctx, ext, written, &plan, &state, &resp.Diagnostics, &resp.State)
