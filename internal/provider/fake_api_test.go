@@ -31,6 +31,8 @@ const (
 	fakePrivateLinkCluster = "22222222-2222-2222-2222-222222222222"
 	fakeSubscriptionID     = "33333333-3333-3333-3333-333333333333"
 	fakeRealmID            = "tf-acc-realm-import"
+	// fakeExtensionID is a platform extension every cluster can install.
+	fakeExtensionID = "44444444-4444-4444-4444-444444444444"
 	// fakeUpgradeDuration is how long an upgrade path with timing now runs. It
 	// is longer than the shortest upgrade_timeout the tests set.
 	fakeUpgradeDuration = 2 * time.Second
@@ -68,6 +70,7 @@ func runAgainstFakeAPI(m *testing.M) int {
 		"SKYCLOAK_API_KEY":                            fakeAPIKey,
 		"SKYCLOAK_API_VERSION":                        "",
 		"SKYCLOAK_ACCEPTANCE_CLUSTER_ID":              fakeClusterID,
+		"SKYCLOAK_ACCEPTANCE_EXTENSION_ID":            fakeExtensionID,
 		"SKYCLOAK_ACCEPTANCE_PRIVATE_LINK_CLUSTER_ID": fakePrivateLinkCluster,
 		"SKYCLOAK_ACCEPTANCE_AZURE_SUBSCRIPTION_ID":   fakeSubscriptionID,
 		"SKYCLOAK_ACCEPTANCE_UPGRADE_FROM":            "25.0.0",
@@ -81,6 +84,8 @@ func runAgainstFakeAPI(m *testing.M) int {
 	}
 	upgradePollInterval = 100 * time.Millisecond
 	skycloak.ClusterFeaturesPollInterval = 100 * time.Millisecond
+	skycloak.ClusterExtensionPollInterval = 100 * time.Millisecond
+	testAccPollInterval = 100 * time.Millisecond
 
 	return m.Run()
 }
@@ -104,6 +109,7 @@ func newFakeAPI() *fakeAPI {
 	f.clusterRoutes()
 	f.clusterSettingRoutes()
 	f.realmRoutes()
+	f.extensionRoutes()
 	f.workspaceRoutes()
 	return f
 }
@@ -564,5 +570,150 @@ func (f *fakeAPI) workspaceRoutes() {
 		}
 		merge(object, fakeBody(r))
 		fakeJSON(w, http.StatusOK, object)
+	})
+}
+
+// extensionRoutes serves the custom extensions of the workspace and the
+// extensions installed on a cluster. As on the real API, an upgrade leaves the
+// install `active` and changes its installed version a read later, while an
+// install and a removal finish on a later read.
+func (f *fakeAPI) extensionRoutes() {
+	// upload reads the JAR and the metadata of a multipart upload into extension.
+	upload := func(r *http.Request, extension fakeObject) fakeObject {
+		if file, header, err := r.FormFile("jar"); err == nil {
+			_ = file.Close()
+			extension["original_jar_name"], extension["file_size_bytes"] = header.Filename, header.Size
+		}
+		metadata := fakeObject{}
+		_ = json.Unmarshal([]byte(r.FormValue("metadata")), &metadata)
+		extension["scan_status"], extension["updated_at"] = "scanning", fakeNow()
+		return metadata
+	}
+	f.mux.HandleFunc("POST /extensions", func(w http.ResponseWriter, r *http.Request) {
+		extension := fakeObject{"source": "custom", "parameter_type": "env", "previous_versions": []any{}}
+		metadata := upload(r, extension)
+		if v, ok := metadata["keycloak_version"]; ok {
+			extension["keycloak_versions"] = []any{v}
+			delete(metadata, "keycloak_version")
+		}
+		merge(extension, metadata)
+		f.create(w, r, http.StatusCreated, extension)
+	})
+	// A scan finishes after the first read that reports it.
+	f.mux.HandleFunc("GET /extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.get(w, r)
+		if extension, ok := f.objects[r.URL.Path]; ok {
+			extension["scan_status"] = "ready"
+		}
+	})
+	f.mux.HandleFunc("PATCH /extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		extension, ok := f.objects[r.URL.Path]
+		if !ok {
+			fakeProblem(w, http.StatusNotFound, "Not found")
+			return
+		}
+		merge(extension, fakeBody(r))
+		extension["updated_at"] = fakeNow()
+		fakeJSON(w, http.StatusOK, extension)
+	})
+	f.mux.HandleFunc("POST /extensions/{id}/versions", func(w http.ResponseWriter, r *http.Request) {
+		extension, ok := f.objects[strings.TrimSuffix(r.URL.Path, "/versions")]
+		if !ok {
+			fakeProblem(w, http.StatusNotFound, "Not found")
+			return
+		}
+		previous := fakeObject{"version": extension["version"], "published_at": extension["updated_at"]}
+		extension["previous_versions"] = append(extension["previous_versions"].([]any), previous)
+		merge(extension, upload(r, extension))
+		fakeJSON(w, http.StatusOK, extension)
+	})
+
+	installPath := func(r *http.Request, extensionID any) string {
+		return fmt.Sprintf("/clusters/%s/extensions/%s", r.PathValue("cluster"), extensionID)
+	}
+	// ready reports whether the extension's scan allows installing it.
+	ready := func(extensionID any) bool {
+		extension, ok := f.objects[fmt.Sprintf("/extensions/%s", extensionID)]
+		return !ok || extension["scan_status"] == "ready"
+	}
+	// view is the install as the API reports it, without the fake's own fields.
+	view := func(install fakeObject) fakeObject {
+		out := maps.Clone(install)
+		delete(out, "next_version")
+		if extension, ok := f.objects[fmt.Sprintf("/extensions/%s", out["extension_id"])]; ok {
+			out["available_version"] = extension["version"]
+		}
+		out["upgrade_available"] = out["status"] == "active" && out["available_version"] != out["installed_version"]
+		return out
+	}
+	f.mux.HandleFunc("GET /clusters/{cluster}/extensions", func(w http.ResponseWriter, r *http.Request) {
+		out := []fakeObject{}
+		for _, install := range f.list(r.URL.Path) {
+			out = append(out, view(install))
+			path := installPath(r, install["extension_id"])
+			switch {
+			case install["status"] == "removing":
+				f.remove(path)
+			case install["status"] == "installing":
+				install["status"] = "active"
+			case install["next_version"] != nil:
+				install["installed_version"] = install["next_version"]
+				delete(install, "next_version")
+			}
+		}
+		fakeJSON(w, http.StatusOK, out)
+	})
+	f.mux.HandleFunc("POST /clusters/{cluster}/extensions", func(w http.ResponseWriter, r *http.Request) {
+		id := fakeBody(r)["extension_id"]
+		install := fakeObject{
+			"extension_id": id, "extension_name": "Fake extension", "extension_source": "platform",
+			"status": "installing", "installed_version": "1.0.0", "available_version": "1.0.0",
+			"parameters": fakeObject{}, "installed_at": fakeNow(), "last_status_change_at": nil,
+		}
+		if extension, ok := f.objects[fmt.Sprintf("/extensions/%s", id)]; ok {
+			install["extension_name"], install["extension_source"] = extension["name"], "custom"
+			install["installed_version"] = extension["version"]
+		} else if id != fakeExtensionID {
+			fakeProblem(w, http.StatusNotFound, "Extension not found")
+			return
+		}
+		if existing, ok := f.objects[installPath(r, id)]; (ok && existing["status"] != "removing") || !ready(id) {
+			fakeProblem(w, http.StatusConflict, "Extension cannot be installed")
+			return
+		}
+		f.put(installPath(r, id), install)
+		fakeJSON(w, http.StatusAccepted, view(install))
+	})
+	f.mux.HandleFunc("POST /clusters/{cluster}/extensions/{id}/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		install, ok := f.objects[installPath(r, r.PathValue("id"))]
+		if !ok {
+			fakeProblem(w, http.StatusNotFound, "Not found")
+			return
+		}
+		current := view(install)
+		if current["upgrade_available"] != true || !ready(r.PathValue("id")) {
+			fakeProblem(w, http.StatusConflict, "Extension cannot be upgraded")
+			return
+		}
+		install["next_version"] = current["available_version"]
+		fakeJSON(w, http.StatusAccepted, current)
+	})
+	f.mux.HandleFunc("DELETE /clusters/{cluster}/extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		install, ok := f.objects[installPath(r, r.PathValue("id"))]
+		if !ok {
+			fakeProblem(w, http.StatusNotFound, "Not found")
+			return
+		}
+		install["status"] = "removing"
+		fakeJSON(w, http.StatusAccepted, view(install))
+	})
+	f.mux.HandleFunc("DELETE /extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		for path := range f.objects {
+			if strings.HasPrefix(path, "/clusters/") && strings.HasSuffix(path, "/extensions/"+r.PathValue("id")) {
+				fakeProblem(w, http.StatusConflict, "Extension is installed on a cluster")
+				return
+			}
+		}
+		f.delete(w, r)
 	})
 }

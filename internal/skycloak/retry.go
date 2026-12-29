@@ -1,6 +1,7 @@
 package skycloak
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -36,7 +37,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if err != nil {
 			return resp, err
 		}
-		if !shouldRetry(resp) || attempt >= t.maxRetries {
+		if !shouldRetry(resp) || attempt >= t.maxRetries || (resp.StatusCode == http.StatusConflict && conflictIsFinal(req.Context())) {
 			return resp, nil
 		}
 		wait := backoffDelay(attempt, resp.Header.Get("Retry-After"))
@@ -60,6 +61,21 @@ func shouldRetry(resp *http.Response) bool {
 	// the update finishes). Terminal conflicts such as a name already taken carry
 	// no Retry-After and must surface to the user rather than loop.
 	return resp.StatusCode == http.StatusConflict && resp.Header.Get("Retry-After") != ""
+}
+
+type finalConflictKey struct{}
+
+// withFinalConflict marks the requests made with ctx so that a 409 reaches the
+// caller at once, even when the server marks it retryable with Retry-After.
+// It is for calls whose caller handles the conflict itself; other transient
+// answers are still retried.
+func withFinalConflict(ctx context.Context) context.Context {
+	return context.WithValue(ctx, finalConflictKey{}, true)
+}
+
+func conflictIsFinal(ctx context.Context) bool {
+	final, _ := ctx.Value(finalConflictKey{}).(bool)
+	return final
 }
 
 func retryableStatus(code int) bool {
