@@ -31,6 +31,8 @@ const (
 	fakePrivateLinkCluster = "22222222-2222-2222-2222-222222222222"
 	fakeSubscriptionID     = "33333333-3333-3333-3333-333333333333"
 	fakeRealmID            = "tf-acc-realm-import"
+	// fakeExtensionID is a platform extension every cluster can install.
+	fakeExtensionID = "44444444-4444-4444-4444-444444444444"
 	// fakeUpgradeDuration is how long an upgrade path with timing now runs. It
 	// is longer than the shortest upgrade_timeout the tests set.
 	fakeUpgradeDuration = 2 * time.Second
@@ -68,6 +70,7 @@ func runAgainstFakeAPI(m *testing.M) int {
 		"SKYCLOAK_API_KEY":                            fakeAPIKey,
 		"SKYCLOAK_API_VERSION":                        "",
 		"SKYCLOAK_ACCEPTANCE_CLUSTER_ID":              fakeClusterID,
+		"SKYCLOAK_ACCEPTANCE_EXTENSION_ID":            fakeExtensionID,
 		"SKYCLOAK_ACCEPTANCE_PRIVATE_LINK_CLUSTER_ID": fakePrivateLinkCluster,
 		"SKYCLOAK_ACCEPTANCE_AZURE_SUBSCRIPTION_ID":   fakeSubscriptionID,
 		"SKYCLOAK_ACCEPTANCE_UPGRADE_FROM":            "25.0.0",
@@ -81,6 +84,8 @@ func runAgainstFakeAPI(m *testing.M) int {
 	}
 	upgradePollInterval = 100 * time.Millisecond
 	skycloak.ClusterFeaturesPollInterval = 100 * time.Millisecond
+	skycloak.ClusterExtensionPollInterval = 100 * time.Millisecond
+	testAccPollInterval = 100 * time.Millisecond
 	skycloak.ExtensionScanPollInterval = 100 * time.Millisecond
 
 	return m.Run()

@@ -40,11 +40,14 @@ With `SKYCLOAK_ACCEPTANCE_FAKE=1` the acceptance tests run against the in-memory
 | `SKYCLOAK_API_KEY` | secret `SKYCLOAK_ACCEPTANCE_TEST_DEV_API_KEY` | everything (tests skip without it) |
 | `SKYCLOAK_ENDPOINT` | secret `SKYCLOAK_ACCEPTANCE_TEST_DEV_ENDPOINT` | everything — **an empty value falls back to production**, where a dev key 401s |
 | `SKYCLOAK_ACCEPTANCE_CLUSTER_ID` | variable | tests that need an existing cluster, rather than provisioning one |
+| `SKYCLOAK_ACCEPTANCE_EXTENSION_ID` | variable | `TestAccClusterExtensionResource` only: an extension that installs without parameters on that cluster |
 | `SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT` | set by CI; a local path when running by hand | `TestAccRealmImportResource` only |
 | `SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT_B64_1` / `_B64_2` | secrets | `TestAccRealmImportResource` in CI only |
 | `SKYCLOAK_ACCEPTANCE_REALM_ARTIFACT_PASSWORD` | secret | `TestAccRealmImportResource` only |
 
 The first two are checked by a pre-flight step, so a missing secret fails with a named cause instead of an opaque `401`.
+
+`TestAccClusterExtensionLifecycle` needs no cluster or extension variable: it creates a small cluster, uploads its own extension, installs and upgrades it, and destroys all of it. Run it alone with `test_run='^TestAccClusterExtensionLifecycle$'`.
 
 `TestAccRealmImportResource` needs an encrypted realm archive, because a realm import cannot be round-tripped from an export inside the same cluster: preflight refuses a realm-name collision with the realm that was exported. It skips when no artifact is available, and a skip is not a pass.
 
