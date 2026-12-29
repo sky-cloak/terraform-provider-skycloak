@@ -56,7 +56,8 @@ resource "skycloak_cluster_extension" "test" {
 			if !skycloak.IsNotFound(err) {
 				return fmt.Errorf("checking extension %s: %w", extensionID, err)
 			}
-			return nil
+			// The removal restarts the cluster that later tests share.
+			return testAccWaitForClusterID(clusterID)
 		},
 		Steps: []resource.TestStep{
 			{
@@ -65,6 +66,7 @@ resource "skycloak_cluster_extension" "test" {
 					resource.TestCheckResourceAttr(clusterExtensionAddr, "status", "active"),
 					resource.TestCheckResourceAttr(clusterExtensionAddr, "wait_for", "active"),
 					resource.TestCheckResourceAttrSet(clusterExtensionAddr, "installed_version"),
+					func(*terraform.State) error { return testAccWaitForClusterID(clusterID) },
 				),
 			},
 			{Config: config, PlanOnly: true},
@@ -117,7 +119,12 @@ func testAccWaitForScan(state *terraform.State) error {
 // testAccWaitForCluster waits until the cluster is available again after a
 // change to its extensions, which the API requires before the next one.
 func testAccWaitForCluster(state *terraform.State) error {
-	id := state.RootModule().Resources["skycloak_cluster.test"].Primary.ID
+	return testAccWaitForClusterID(state.RootModule().Resources["skycloak_cluster.test"].Primary.ID)
+}
+
+// testAccWaitForClusterID is testAccWaitForCluster for a cluster the test does
+// not manage.
+func testAccWaitForClusterID(id string) error {
 	return testAccPoll(30*time.Minute, "cluster "+id+" to be available", func() (bool, error) {
 		cluster, err := testAccClient().GetCluster(context.Background(), id)
 		if err != nil {

@@ -159,3 +159,52 @@ func (c *Client) WaitForClusterExtensionGone(ctx context.Context, clusterID, ext
 		}
 	}
 }
+
+// WaitForClusterAvailable polls the cluster until it is `available`. A change to
+// an extension restarts the cluster, and the install can report a new version
+// while that restart is still running. A cluster that is failed, stopped,
+// degraded or deleting ends the wait with an error. A read that fails because of
+// the network, or with a 429 or a 5xx, is polled again.
+func (c *Client) WaitForClusterAvailable(ctx context.Context, clusterID string) (err error) {
+	ticker := time.NewTicker(ClusterExtensionPollInterval)
+	defer ticker.Stop()
+
+	var lastStatus string
+	var lastReadErr error
+	defer func() {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded {
+			var detail string
+			if lastStatus != "" {
+				detail = fmt.Sprintf(" with last status %q", lastStatus)
+			}
+			if lastReadErr != nil {
+				detail += fmt.Sprintf(" (last read failed: %v)", lastReadErr)
+			}
+			err = fmt.Errorf("cluster %s was not available before the timeout%s: %w", clusterID, detail, err)
+		}
+	}()
+
+	for {
+		current, getErr := c.GetCluster(ctx, clusterID)
+		switch {
+		case getErr == nil:
+			lastReadErr = nil
+			lastStatus = current.Status
+			switch current.Status {
+			case "available":
+				return nil
+			case "failed", "stopped", "degraded", "deleting":
+				return fmt.Errorf("cluster %s is %s", clusterID, current.Status)
+			}
+		case ctx.Err() == nil && isTransientReadError(getErr):
+			lastReadErr = getErr
+		default:
+			return getErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}

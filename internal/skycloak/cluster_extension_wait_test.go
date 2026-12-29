@@ -347,3 +347,69 @@ func TestWaitForClusterExtensionSurvivesTransientReadErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitForClusterAvailable(t *testing.T) {
+	shortExtensionPolling(t)
+	cluster := func(status string) func(http.ResponseWriter) {
+		return answer(200, `{"status":"`+status+`"}`)
+	}
+	for _, tc := range []struct {
+		name      string
+		steps     []func(http.ResponseWriter)
+		wantReads int32
+		wantError string
+	}{
+		{"updating then available", []func(http.ResponseWriter){cluster("updating"), cluster("provisioning"), cluster("available")}, 3, ""},
+		{"failed reads are polled again", []func(http.ResponseWriter){answer(500, `{"title":"boom"}`), dropConnection, cluster("available")}, -1, ""},
+		{"a failed cluster", []func(http.ResponseWriter){cluster("updating"), cluster("failed")}, 2, "is failed"},
+		{"a degraded cluster", []func(http.ResponseWriter){cluster("degraded")}, 1, "is degraded"},
+		{"a stopped cluster", []func(http.ResponseWriter){cluster("stopped")}, 1, "is stopped"},
+		{"a cluster being deleted", []func(http.ResponseWriter){cluster("deleting")}, 1, "is deleting"},
+		{"an error that will not pass", []func(http.ResponseWriter){answer(403, `{"title":"denied"}`)}, 1, "denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			srv := clusterReads(t, tc.steps, &reads)
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err := newTestClient(srv.URL).WaitForClusterAvailable(ctx, cuid)
+			if tc.wantError == "" && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Fatalf("error = %v, want %q", err, tc.wantError)
+			}
+			if tc.wantReads >= 0 && reads.Load() != tc.wantReads {
+				t.Fatalf("GET count = %d, want %d", reads.Load(), tc.wantReads)
+			}
+		})
+	}
+
+	t.Run("a cluster still updating at the deadline", func(t *testing.T) {
+		var reads atomic.Int32
+		srv := clusterReads(t, []func(http.ResponseWriter){cluster("updating")}, &reads)
+		defer srv.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		err := newTestClient(srv.URL).WaitForClusterAvailable(ctx, cuid)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), `with last status "updating"`) {
+			t.Fatalf("error = %v, want the timeout with the last status", err)
+		}
+	})
+}
+
+// clusterReads serves the cluster with one step per request, the last step
+// repeating.
+func clusterReads(t *testing.T, steps []func(w http.ResponseWriter), reads *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/clusters/"+cuid {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		n := min(int(reads.Add(1))-1, len(steps)-1)
+		steps[n](w)
+	}))
+}

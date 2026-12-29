@@ -90,7 +90,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				ElementType:         types.StringType,
 				Sensitive:           true,
 				DeprecationMessage:  "The values are stored in the Terraform state. Use parameters_wo and parameters_wo_version instead. parameters will be removed in 2.0.0.",
-				MarkdownDescription: "Parameter values keyed by parameter `key`. **Deprecated:** the values are stored in the Terraform state; use `parameters_wo` and `parameters_wo_version` instead. `parameters` will be removed in 2.0.0. They are never read back from the API. Changing this reinstalls the extension. Conflicts with `parameters_wo`.",
+				MarkdownDescription: "Parameter values keyed by parameter `key`. **Deprecated:** the values are stored in the Terraform state; use `parameters_wo` and `parameters_wo_version` instead. `parameters` will be removed in 2.0.0. They are never read back from the API. Changing this reinstalls the extension, so moving to `parameters_wo` uninstalls and reinstalls it once. Conflicts with `parameters_wo`.",
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
 				Validators:          []validator.Map{mapvalidator.ConflictsWith(path.MatchRoot("parameters_wo"))},
 			},
@@ -104,7 +104,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 			},
 			"parameters_wo_version": schema.Int64Attribute{
 				Optional:            true,
-				MarkdownDescription: "A number you change, for example by one, to reinstall the extension with the current `parameters_wo` values. It is stored in state; the values are not. Requires `parameters_wo`.",
+				MarkdownDescription: "A number you change, for example by one, to reinstall the extension with the current `parameters_wo` values. It is stored in state; the values are not. Moving from `parameters` to `parameters_wo`, or setting this after an import, uninstalls and reinstalls the extension once. Requires `parameters_wo`.",
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
 				Validators:          []validator.Int64{int64validator.AlsoRequires(path.MatchRoot("parameters_wo"))},
 			},
@@ -112,7 +112,7 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				Optional: true,
 				MarkdownDescription: "The version the extension should run. Changing it upgrades the installed extension in place; removing it never changes the installed version. " +
 					"The Skycloak API installs and upgrades an extension only to its latest available version (`available_version`), so any other version is refused at plan time. " +
-					"Every change of `version` is checked against a fresh read of the install, and the new `version` is saved only once the API confirms it. An upgrade is refused at apply when the extension is not `active`, is pinned by Skycloak support, or when `version` is no longer the latest available version because a newer one was published after the plan, and the previous `version` stays in state. An operation already in progress, for example an upgrade a previous apply started and gave up waiting for, is waited for only with `wait_for = \"active\"` and when the API reports `version` as its `available_version`, the version an upgrade lands on; otherwise it is refused. The API reports no target for an operation in progress, so `version` is saved only once the wait sees it installed. An install that is `failed`, even on `version`, is not upgraded and its `version` is not saved. An upgrade the API refuses with a conflict succeeds only if the extension is already `active` on `version`, and an upgrade the API accepts towards another version fails the apply. " +
+					"Every change of `version` is checked against a fresh read of the install, and the new `version` is saved only once the API confirms it. An upgrade is refused at apply when the extension is not `active`, is pinned by Skycloak support, when the cluster is not `available` (for example while it restarts after another extension change), or when `version` is no longer the latest available version because a newer one was published after the plan, and the previous `version` stays in state. An operation already in progress, for example an upgrade a previous apply started and gave up waiting for, is waited for only with `wait_for = \"active\"` and when the API reports `version` as its `available_version`, the version an upgrade lands on; otherwise it is refused. The API reports no target for an operation in progress, so `version` is saved only once the wait sees it installed. An install that is `failed`, even on `version`, is not upgraded and its `version` is not saved. An upgrade the API refuses with a conflict succeeds only if the extension is already `active` on `version`, and an upgrade the API accepts towards another version fails the apply. " +
 					"A custom extension's `available_version` becomes the version you publish last. The plan checks a known `version` against what is already published, so a literal value, or `skycloak_custom_extension.version`, naming a version that the same apply would publish fails at plan: publish first, and change `version` in a later apply. For platform extensions, `installed_version` and `available_version` can be `unknown`, so `version` is meant for custom extensions. " +
 					"Changed `parameters` or `parameters_wo_version` reinstall the extension, and the reinstall is refused at plan time when `version` is not the latest available version. When `parameters` are not known until apply, the version is checked only after the install. A changed `cluster_id` or `extension_id` is a different install, so it is checked only after the install, as on create. " +
 					"On create with `wait_for = \"active\"`, the apply fails if the installed version is not this one. With `wait_for = \"none\"` the installed version is not known yet, so the apply fails only if the API reports a different `available_version`. " +
@@ -123,11 +123,11 @@ func (r *clusterExtensionResource) Schema(_ context.Context, _ resource.SchemaRe
 				Computed: true,
 				Default:  stringdefault.StaticString(clusterExtensionWaitNone),
 				MarkdownDescription: "What the apply waits for. With `none` (the default), the apply ends as soon as Skycloak accepts the install, upgrade or removal, so `status` can still be `installing`. " +
-					"With `active`, the apply waits until the extension is `active`, and after an upgrade until Skycloak reports the new `version` as installed; the cluster may still be restarting at that point. On destroy, it waits until the extension is removed. " +
-					"The wait ends with an error when the status is `failed`, when an upgrade ends on a version other than the previous or the requested one, or after 30 minutes. Reads that fail on the network or with a 429 or a 5xx are retried until then. If a create fails, the extension stays in state marked as tainted, and the next apply reinstalls it. If an upgrade fails, the previous `version` stays in state, and the next plan tries the upgrade again. With `none`, the only status check is the read right after the upgrade is accepted: an upgrade already `failed` then keeps the previous `version`, but a failure after the apply is not retried, because the new `version` is already saved; use `active` to catch it. Changing only `wait_for` does not change anything on the cluster.",
+					"With `active`, the apply waits until the extension is `active`, and after a change of `version` until Skycloak reports it as installed and the cluster is `available` again. On destroy, it waits until the extension is removed. " +
+					"The wait ends with an error when the status is `failed`, when an upgrade ends on a version other than the previous or the requested one, when the cluster is `failed`, `stopped`, `degraded` or `deleting` after a change of `version`, or after 30 minutes. Reads that fail on the network or with a 429 or a 5xx are retried until then. If a create fails, the extension stays in state marked as tainted, and the next apply reinstalls it. If an upgrade fails, the previous `version` stays in state, and the next plan tries the upgrade again. With `none`, the only status check is the read right after the upgrade is accepted: an upgrade already `failed` then keeps the previous `version`, but a failure after the apply is not retried, because the new `version` is already saved; use `active` to catch it. Changing only `wait_for` does not change anything on the cluster.",
 				Validators: []validator.String{stringvalidator.OneOf(clusterExtensionWaitNone, clusterExtensionWaitActive)},
 			},
-			"extension_name":    schema.StringAttribute{Computed: true, MarkdownDescription: "Extension display name.", PlanModifiers: useState},
+			"extension_name":    schema.StringAttribute{Computed: true, MarkdownDescription: "Extension display name."},
 			"source":            schema.StringAttribute{Computed: true, MarkdownDescription: "Extension source (`platform`, `custom`).", PlanModifiers: useState},
 			"installed_version": schema.StringAttribute{Computed: true, MarkdownDescription: "Version currently running on the cluster."},
 			"available_version": schema.StringAttribute{Computed: true, MarkdownDescription: "Latest available version, the one an upgrade installs."},
@@ -419,6 +419,10 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 		case current.Status != skycloak.ClusterExtensionActive:
 			refuseStatus(current)
 			return
+		case current.AvailableVersion == "":
+			refuse(current, "Version cannot be upgraded to",
+				fmt.Sprintf("The Skycloak API reports no available version for this extension, so it cannot be upgraded to %q. The previous version stays in state, so the next plan retries the upgrade.", wantVersion))
+			return
 		case current.AvailableVersion != wantVersion:
 			summary, detail := versionNotLatest(wantVersion, current.AvailableVersion)
 			refuse(current, summary, "The latest version changed after the plan. "+detail+" The previous version stays in state, so the next plan retries the upgrade.")
@@ -447,6 +451,17 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 					return
 				}
 				if again.Status != skycloak.ClusterExtensionActive || again.InstalledVersion != wantVersion {
+					// An active install can also be refused because the
+					// cluster is not available, which its own status does
+					// not show.
+					if again.Status == skycloak.ClusterExtensionActive {
+						if cluster, err := r.client.GetCluster(ctx, clusterID); err == nil && cluster.Status != "available" {
+							refuse(again, "Extension cannot be upgraded",
+								fmt.Sprintf("Version %q cannot be installed while the cluster is %s. An upgrade needs an available cluster, and a cluster restarts after each extension change on it, for example an upgrade of another extension. Apply again once the cluster is available. The previous version stays in state, so the next plan retries the upgrade.",
+									wantVersion, cluster.Status))
+							return
+						}
+					}
 					refuseStatus(again)
 					return
 				}
@@ -463,6 +478,18 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 		waitCtx, cancel := context.WithTimeout(ctx, clusterExtensionTimeout)
 		defer cancel()
 		ext, waitErr = r.client.WaitForClusterExtension(waitCtx, clusterID, extensionID, waitVersion, fromVersion)
+		// The API reports a new version before the cluster has restarted with
+		// it, so the version is saved only once the cluster is available.
+		if waitErr == nil && wantVersion != "" && !plan.Version.Equal(state.Version) {
+			if err := r.client.WaitForClusterAvailable(waitCtx, clusterID); err != nil {
+				applyClusterExtensionToModel(ext, &plan)
+				plan.Version = state.Version
+				resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+				resp.Diagnostics.AddError("Cluster did not become available",
+					fmt.Sprintf("The extension reports version %q, but the cluster did not finish restarting: %s. The previous version stays in state, so the next plan shows the change again, and applying it checks the cluster before saving the version.", wantVersion, err))
+				return
+			}
+		}
 	} else {
 		var err error
 		ext, err = r.client.GetClusterExtension(ctx, clusterID, extensionID)
