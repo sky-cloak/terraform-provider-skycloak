@@ -34,9 +34,9 @@ import (
 )
 
 const (
-	testExtClusterID     = "11111111-1111-1111-1111-111111111111"
-	testClusterExtensionID      = "55555555-5555-5555-5555-555555555555"
-	clusterExtensionAddr = "skycloak_cluster_extension.test"
+	testExtClusterID       = "11111111-1111-1111-1111-111111111111"
+	testClusterExtensionID = "55555555-5555-5555-5555-555555555555"
+	clusterExtensionAddr   = "skycloak_cluster_extension.test"
 )
 
 // fakeInstall is one extension install on the fake cluster.

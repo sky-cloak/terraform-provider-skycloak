@@ -248,8 +248,15 @@ resource "skycloak_cluster_extension" "test" {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy: func(*terraform.State) error {
-			if _, err := testAccClient().GetExtension(context.Background(), extensionID); !skycloak.IsNotFound(err) {
-				return fmt.Errorf("extension %s is still in the workspace (%v)", extensionID, err)
+			// The IDs stay empty when the first apply fails before they are
+			// read, so there is nothing to look up.
+			if extensionID != "" {
+				if _, err := testAccClient().GetExtension(context.Background(), extensionID); !skycloak.IsNotFound(err) {
+					return fmt.Errorf("extension %s is still in the workspace (%v)", extensionID, err)
+				}
+			}
+			if clusterID == "" {
+				return nil
 			}
 			return testAccPoll(30*time.Minute, "cluster "+clusterID+" to be deleted", func() (bool, error) {
 				_, err := testAccClient().GetCluster(context.Background(), clusterID)
