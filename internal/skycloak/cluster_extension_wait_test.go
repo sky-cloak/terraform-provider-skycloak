@@ -362,7 +362,7 @@ func TestWaitForClusterAvailable(t *testing.T) {
 		{"updating then available", []func(http.ResponseWriter){cluster("updating"), cluster("provisioning"), cluster("available")}, 3, ""},
 		{"failed reads are polled again", []func(http.ResponseWriter){answer(500, `{"title":"boom"}`), dropConnection, cluster("available")}, -1, ""},
 		{"a failed cluster", []func(http.ResponseWriter){cluster("updating"), cluster("failed")}, 2, "is failed"},
-		{"a degraded cluster", []func(http.ResponseWriter){cluster("degraded")}, 1, "is degraded"},
+		{"degraded for a moment then available", []func(http.ResponseWriter){cluster("degraded"), cluster("available")}, 2, ""},
 		{"a stopped cluster", []func(http.ResponseWriter){cluster("stopped")}, 1, "is stopped"},
 		{"a cluster being deleted", []func(http.ResponseWriter){cluster("deleting")}, 1, "is deleting"},
 		{"an error that will not pass", []func(http.ResponseWriter){answer(403, `{"title":"denied"}`)}, 1, "denied"},
@@ -386,17 +386,19 @@ func TestWaitForClusterAvailable(t *testing.T) {
 		})
 	}
 
-	t.Run("a cluster still updating at the deadline", func(t *testing.T) {
-		var reads atomic.Int32
-		srv := clusterReads(t, []func(http.ResponseWriter){cluster("updating")}, &reads)
-		defer srv.Close()
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-		defer cancel()
-		err := newTestClient(srv.URL).WaitForClusterAvailable(ctx, cuid)
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), `with last status "updating"`) {
-			t.Fatalf("error = %v, want the timeout with the last status", err)
-		}
-	})
+	for _, status := range []string{"updating", "degraded"} {
+		t.Run("a cluster still "+status+" at the deadline", func(t *testing.T) {
+			var reads atomic.Int32
+			srv := clusterReads(t, []func(http.ResponseWriter){cluster(status)}, &reads)
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			err := newTestClient(srv.URL).WaitForClusterAvailable(ctx, cuid)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), `with last status "`+status+`"`) {
+				t.Fatalf("error = %v, want the timeout with the last status", err)
+			}
+		})
+	}
 }
 
 // clusterReads serves the cluster with one step per request, the last step

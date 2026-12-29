@@ -162,9 +162,10 @@ func (c *Client) WaitForClusterExtensionGone(ctx context.Context, clusterID, ext
 
 // WaitForClusterAvailable polls the cluster until it is `available`. A change to
 // an extension restarts the cluster, and the install can report a new version
-// while that restart is still running. A cluster that is failed, stopped,
-// degraded or deleting ends the wait with an error. A read that fails because of
-// the network, or with a 429 or a 5xx, is polled again.
+// while that restart is still running. A cluster that is failed, stopped or
+// deleting ends the wait with an error. A degraded cluster is polled again, since
+// it can read as degraded for a moment during a restart. So is a read that fails
+// because of the network, or with a 429 or a 5xx.
 func (c *Client) WaitForClusterAvailable(ctx context.Context, clusterID string) (err error) {
 	ticker := time.NewTicker(ClusterExtensionPollInterval)
 	defer ticker.Stop()
@@ -193,7 +194,7 @@ func (c *Client) WaitForClusterAvailable(ctx context.Context, clusterID string) 
 			switch current.Status {
 			case "available":
 				return nil
-			case "failed", "stopped", "degraded", "deleting":
+			case "failed", "stopped", "deleting":
 				return fmt.Errorf("cluster %s is %s", clusterID, current.Status)
 			}
 		case ctx.Err() == nil && isTransientReadError(getErr):

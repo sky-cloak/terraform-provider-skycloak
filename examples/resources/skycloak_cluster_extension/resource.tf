@@ -19,6 +19,8 @@ resource "skycloak_cluster_extension" "magic_link" {
 
   # Write-only (Terraform 1.11 or later): sent with the install, never stored in
   # the state. Change parameters_wo_version to reinstall with new values.
+  # Declare var.sender_password with ephemeral = true: the value of a normal
+  # input variable is still written to a saved plan file.
   parameters_wo = {
     sender_email    = "no-reply@example.com"
     sender_password = var.sender_password
