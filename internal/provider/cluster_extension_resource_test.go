@@ -1866,6 +1866,21 @@ func TestClusterExtensionUpdateRules(t *testing.T) {
 			t.Fatalf("state = %+v", got)
 		}
 	})
+	t.Run("a wait that fails on an install already on the version keeps the previous version", func(t *testing.T) {
+		fastExtensionWaits(t, 2*time.Second)
+		f := newExtensionAPI(t, "1.1.0")
+		f.seed("active", "1.1.0")
+		f.mu.Lock()
+		f.rec.pending = []string{"active", "failed"} // active on the first read, failed in the wait
+		f.mu.Unlock()
+		got, errText := newExtensionHarnessWithin(t, f, 30*time.Second).update(extPlanModel("1.1.0", waitActive), extStateModel("", waitActive, "1.0.0", "1.1.0", "active"))
+		if !strings.Contains(errText, "Extension did not become active") || !strings.Contains(errText, "previous version stays in state") {
+			t.Fatalf("error = %q", errText)
+		}
+		if _, _, _, upgrades, _ := f.counts(); upgrades != 0 || got == nil || got.Status.ValueString() != "failed" || !got.Version.IsNull() {
+			t.Fatalf("upgrades=%d state=%+v, want no upgrade and the previous version kept", upgrades, got)
+		}
+	})
 	t.Run("a version that matches a failed install is not recorded", func(t *testing.T) {
 		fastExtensionWaits(t, 2*time.Second)
 		f := newExtensionAPI(t, "1.1.0")

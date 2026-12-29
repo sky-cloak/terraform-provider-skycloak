@@ -373,7 +373,8 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 	// operation in progress; it lands on the latest available version, so that
 	// is what an operation in progress is compared with.
 	waitVersion, fromVersion := "", ""
-	if wantVersion != "" && !plan.Version.Equal(state.Version) {
+	versionChanged := wantVersion != "" && !plan.Version.Equal(state.Version)
+	if versionChanged {
 		// refuse keeps the previous version in state, so the next plan retries.
 		refuse := func(current *skycloak.ClusterExtension, summary, detail string) {
 			applyClusterExtensionToModel(current, &plan)
@@ -480,7 +481,7 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 		ext, waitErr = r.client.WaitForClusterExtension(waitCtx, clusterID, extensionID, waitVersion, fromVersion)
 		// The API reports a new version before the cluster has restarted with
 		// it, so the version is saved only once the cluster is available.
-		if waitErr == nil && wantVersion != "" && !plan.Version.Equal(state.Version) {
+		if waitErr == nil && versionChanged {
 			if err := r.client.WaitForClusterAvailable(waitCtx, clusterID); err != nil {
 				applyClusterExtensionToModel(ext, &plan)
 				plan.Version = state.Version
@@ -511,11 +512,16 @@ func (r *clusterExtensionResource) Update(ctx context.Context, req resource.Upda
 	applyClusterExtensionToModel(ext, &plan)
 	if waitErr != nil {
 		detail := waitErr.Error() + "."
-		if waitVersion != "" {
+		if versionChanged {
 			// Keep the previous version in state, so the next plan still shows
-			// the upgrade as pending instead of claiming it was made.
+			// the change as pending instead of claiming it was made. This
+			// includes an install already found on the requested version.
 			plan.Version = state.Version
-			detail += " The previous version stays in state, so the next plan retries the upgrade."
+			if waitVersion != "" {
+				detail += " The previous version stays in state, so the next plan retries the upgrade."
+			} else {
+				detail += " The previous version stays in state, so the next plan shows the change again."
+			}
 		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		resp.Diagnostics.AddError("Extension did not become active", detail)
