@@ -113,9 +113,9 @@ func (r *customExtensionResource) Schema(_ context.Context, _ resource.SchemaReq
 			"name":             schema.StringAttribute{Required: true, MarkdownDescription: "Extension name."},
 			"keycloak_version": schema.StringAttribute{Required: true, MarkdownDescription: "Keycloak major version this JAR targets (e.g. `26`)."},
 			"version":          schema.StringAttribute{Required: true, MarkdownDescription: "Semantic version (e.g. `1.0.0`). Bump it together with the JAR to publish a new version."},
-			"description":      schema.StringAttribute{Optional: true, MarkdownDescription: "Extension description."},
-			"icon_url":         schema.StringAttribute{Optional: true, MarkdownDescription: "Icon URL."},
-			"repository_url":   schema.StringAttribute{Optional: true, MarkdownDescription: "Source repository URL."},
+			"description":      schema.StringAttribute{Optional: true, MarkdownDescription: "Extension description.", Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
+			"icon_url":         schema.StringAttribute{Optional: true, MarkdownDescription: "Icon URL.", Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
+			"repository_url":   schema.StringAttribute{Optional: true, MarkdownDescription: "Source repository URL.", Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
 			"parameter_type":   schema.StringAttribute{Optional: true, MarkdownDescription: "How parameters are supplied to the extension."},
 			"parameters": schema.ListNestedAttribute{
 				Optional:            true,
@@ -374,10 +374,12 @@ func (r *customExtensionResource) Update(ctx context.Context, req resource.Updat
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to update extension", err.Error())
 		// The publish already happened and the API accepts each version once,
-		// so record it or the next apply would publish it again.
+		// so record it or the next apply would publish it again. That apply
+		// publishes nothing and so would not wait: wait for the scan now.
 		if published {
-			state.Version, state.ContentSHA256 = plan.Version, plan.ContentSHA256
-			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+			recorded := state
+			recorded.Version, recorded.ContentSHA256, recorded.WaitFor = plan.Version, plan.ContentSHA256, plan.WaitFor
+			r.finishWrite(ctx, written, written, &recorded, &state, &resp.Diagnostics, &resp.State)
 		}
 		return
 	}

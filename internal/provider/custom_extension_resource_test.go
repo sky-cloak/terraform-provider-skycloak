@@ -1014,4 +1014,76 @@ func TestCustomExtensionUpdateKeepsPublishWhenMetadataFails(t *testing.T) {
 	if got.Version.ValueString() != "1.1.0" || got.ContentSHA256.ValueString() != sum2 {
 		t.Errorf("the published version must be recorded: %+v", got)
 	}
+	if got.ScanStatus.ValueString() != "scanning" || got.LatestVersion.ValueString() != "1.1.0" || api.gets != 0 {
+		t.Errorf("GETs = %d, state = %+v, want what the publish returned without polling", api.gets, got)
+	}
+}
+
+// TestCustomExtensionUpdateWaitsForScanWhenMetadataFails checks that
+// wait_for = "scan" still waits for a publish whose metadata update failed,
+// since the next apply publishes nothing and so does not wait.
+func TestCustomExtensionUpdateWaitsForScanWhenMetadataFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script           []string
+		onGet            func(*fakeExtensionAPI)
+		scanError        string // empty when the scan passes
+		status, latest   string
+		version, content string
+	}{
+		"ready":    {script: []string{"scanning", "ready"}, status: "ready", latest: "1.1.0", version: "1.1.0", content: "new"},
+		"rejected": {script: []string{"rejected"}, scanError: "Signature Eicar found", status: "rejected", latest: "1.1.0", version: "1.1.0", content: "new"},
+		"superseded": {script: []string{"scanning"}, onGet: concurrentPublish, scanError: "replaced by another publish",
+			status: "ready", latest: "9.9.9", version: "1.0.0", content: "old"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortExtensionScanPoll(t)
+			jar, sum := extensionJar(t, "old")
+			jar2, sum2 := extensionJar(t, "new")
+			api := &fakeExtensionAPI{version: "1.0.0", status: "ready", patchFails: true, script: tc.script, onGet: tc.onGet}
+			srv := api.server(t)
+			defer srv.Close()
+
+			plan := extensionPlan(jar2, sum2, "1.1.0", "scan")
+			plan.Description = types.StringValue("Passwordless login")
+			got, resp := runExtensionUpdate(t, srv.URL, extensionState(jar, sum, "1.0.0", "none"), plan)
+
+			errs := resp.Diagnostics.Errors()
+			if len(errs) == 0 || errs[0].Summary() != "Unable to update extension" {
+				t.Fatalf("expected the metadata update to fail, got %v", resp.Diagnostics)
+			}
+			switch {
+			case tc.scanError == "" && len(errs) != 1:
+				t.Errorf("unexpected errors: %v", errs)
+			case tc.scanError != "" && (len(errs) != 2 || !strings.Contains(errs[1].Detail(), tc.scanError)):
+				t.Errorf("errors = %v, want a scan error containing %q", errs, tc.scanError)
+			}
+			if api.gets == 0 {
+				t.Error("the scan of the published JAR was not waited for")
+			}
+			wantSum := map[string]string{"old": sum, "new": sum2}[tc.content]
+			if got.ScanStatus.ValueString() != tc.status || got.LatestVersion.ValueString() != tc.latest ||
+				got.Version.ValueString() != tc.version || got.ContentSHA256.ValueString() != wantSum {
+				t.Errorf("state = %+v", got)
+			}
+			if !got.Description.IsNull() {
+				t.Errorf("description = %v, the API did not take it, so the next plan must send it again", got.Description)
+			}
+		})
+	}
+}
+
+func TestCustomExtensionResourceRejectsEmptyMetadata(t *testing.T) {
+	jar, _ := extensionJar(t, "jar")
+	for _, name := range []string{"description", "icon_url", "repository_url"} {
+		t.Run(name, func(t *testing.T) {
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []tfresource.TestStep{{
+					Config:      extensionConfig("http://127.0.0.1:1", jar, "1.0.0", fmt.Sprintf("  %s = \"\"\n", name)),
+					PlanOnly:    true,
+					ExpectError: regexp.MustCompile(`string length must be at least 1`),
+				}},
+			})
+		})
+	}
 }

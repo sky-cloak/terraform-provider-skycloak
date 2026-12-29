@@ -45,6 +45,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 - `skycloak_custom_extension`: the example used `parameter_type = "global"`, which the API does not accept. It now uses `env`, and shows `wait_for = "scan"`.
+- `skycloak_custom_extension`: `description`, `icon_url` and `repository_url` now reject an empty string at plan time. Omit the attribute instead; an empty value could not be kept in state.
 - `skycloak_cluster_security`: a `rate_limiting.login_protection` block left out of the configuration is not managed. It is no longer read into state after an import, so the first plan after importing a cluster with stored Login protection is empty and its stored settings stay on the server. A declared block is still read in full, and after an import the first plan may show one update that sets it.
 - `skycloak_cluster_security`: the `rate_limiting.login_protection.excluded_realms` description now says that removing the attribute keeps the stored list and only an empty set clears it.
 - `skycloak_cluster_security` keeps the configured spelling of deny list entries when the API returns an equivalent address or CIDR, preventing inconsistent results after apply.
