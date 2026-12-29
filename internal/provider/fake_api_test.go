@@ -81,6 +81,7 @@ func runAgainstFakeAPI(m *testing.M) int {
 	}
 	upgradePollInterval = 100 * time.Millisecond
 	skycloak.ClusterFeaturesPollInterval = 100 * time.Millisecond
+	skycloak.ExtensionScanPollInterval = 100 * time.Millisecond
 
 	return m.Run()
 }
@@ -105,6 +106,7 @@ func newFakeAPI() *fakeAPI {
 	f.clusterSettingRoutes()
 	f.realmRoutes()
 	f.workspaceRoutes()
+	f.extensionRoutes()
 	return f
 }
 
